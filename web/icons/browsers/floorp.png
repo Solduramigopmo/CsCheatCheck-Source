@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="Floorp - A fast, customizable, and privacy-focused browser based on Firefox"
+    />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/site.webmanifest" />
+    <title>Floorp Browser</title>
+    <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-9988710026850454" crossorigin="anonymous" type="bc3d95d5d89d9f35da6607a5-text/javascript"></script>
+    <script type="bc3d95d5d89d9f35da6607a5-module" crossorigin src="/assets/index-B_JNXIK8.js"></script>
+    <link rel="modulepreload" crossorigin href="/assets/vendor-DfNeAYYZ.js">
+    <link rel="modulepreload" crossorigin href="/assets/i18n-C-tUw1Bm.js">
+    <link rel="modulepreload" crossorigin href="/assets/icons-wWiYF3zm.js">
+    <link rel="stylesheet" crossorigin href="/assets/index-D1omrt8d.css">
+  </head>
+  <body>
+    <div id="root"></div>
+  <script src="/cdn-cgi/scripts/7d0fa10a/cloudflare-static/rocket-loader.min.js" data-cf-settings="bc3d95d5d89d9f35da6607a5-|49" defer></script></body>
+</html>
