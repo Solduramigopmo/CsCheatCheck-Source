@@ -26,6 +26,7 @@ struct UsbDeviceEntry {
     std::string driverDesc;
     bool isCaptureCard = false;
     bool isHidSpoofer = false;
+    std::string spooferType;
     std::string threatReason;
 };
 

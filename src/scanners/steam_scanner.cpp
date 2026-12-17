@@ -172,7 +172,7 @@ std::string FetchHttpsText(const std::wstring& host, const std::wstring& path) {
         L"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
         WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!hSession) return {};
-    WinHttpSetTimeouts(hSession, 3500, 3500, 4000, 4500);
+    WinHttpSetTimeouts(hSession, 10000, 10000, 12000, 15000);
 
     HINTERNET hConnect = WinHttpConnect(hSession, host.c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0);
     if (!hConnect) {
@@ -561,6 +561,65 @@ std::string BuildOfflinePlayerStatsJson(const std::string& steamId, const std::v
     for (const auto& a : cached) {
         if (a.steamId == steamId) { found = a; break; }
     }
+
+    // Live public Leetify mini-profile enrichment (matching sub_1403142D0; graceful offline fallback)
+    int premierRank = 0;
+    int faceitLevel = 0;
+    int faceitElo = 0;
+    std::string faceitNickname;
+    double leetifyAim = 0.0, leetifyUtil = 0.0, leetifyPos = 0.0, leetifyClutch = 0.0, leetifyOpening = 0.0;
+    double winrate = 0.0;
+    int totalMatches = 0;
+    bool hasLeetify = false;
+
+    if (!steamId.empty() && steamId.size() >= 15) {
+        std::wstring path = L"/api/mini-profiles/" + util::Utf8ToWide(steamId);
+        std::string body = FetchHttpsText(L"api.cs-prod.leetify.com", path);
+        if (!body.empty() && body.find("\"ratings\"") != std::string::npos) {
+            hasLeetify = true;
+            auto extractNum = [&](const std::string& key) -> double {
+                std::string pat = "\"" + key + "\"";
+                size_t p = body.find(pat);
+                if (p == std::string::npos) return 0.0;
+                p = body.find(':', p + pat.size());
+                if (p == std::string::npos) return 0.0;
+                ++p;
+                while (p < body.size() && (body[p] == ' ' || body[p] == '\t')) ++p;
+                return std::strtod(body.c_str() + p, nullptr);
+            };
+            auto extractStr = [&](const std::string& key) -> std::string {
+                std::string pat = "\"" + key + "\"";
+                size_t p = body.find(pat);
+                if (p == std::string::npos) return {};
+                p = body.find(':', p + pat.size());
+                if (p == std::string::npos) return {};
+                size_t q1 = body.find('"', p + 1);
+                if (q1 == std::string::npos) return {};
+                size_t q2 = body.find('"', q1 + 1);
+                if (q2 == std::string::npos) return {};
+                return body.substr(q1 + 1, q2 - q1 - 1);
+            };
+            leetifyAim     = extractNum("aim");
+            leetifyUtil    = extractNum("utility");
+            leetifyPos     = extractNum("positioning");
+            leetifyClutch  = extractNum("clutch");
+            leetifyOpening = extractNum("opening");
+            premierRank    = static_cast<int>(extractNum("premier"));
+            faceitLevel    = static_cast<int>(extractNum("skillLevel"));
+            faceitElo      = static_cast<int>(extractNum("faceit_elo"));
+            faceitNickname = extractStr("faceitNickname");
+            winrate        = extractNum("winrate");
+            totalMatches   = static_cast<int>(extractNum("totalMatches"));
+            if (totalMatches == 0) totalMatches = static_cast<int>(extractNum("total_matches"));
+        }
+    }
+
+    auto fmt2 = [](double v) -> std::string {
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "%.2f", v);
+        return buf;
+    };
+
     std::string j = "{";
     j += "\"steamId\":" + util::JsonQuote(found.steamId) + ",";
     j += "\"name\":" + util::JsonQuote(found.name) + ",";
@@ -576,6 +635,19 @@ std::string BuildOfflinePlayerStatsJson(const std::string& steamId, const std::v
     j += "\"communityBanned\":" + util::JsonBool(found.communityBanned) + ",";
     j += "\"daysSinceBan\":" + std::to_string(found.daysSinceBan) + ",";
     j += "\"banChecked\":" + util::JsonBool(found.banChecked);
+    if (hasLeetify) {
+        j += ",\"premier\":" + std::to_string(premierRank);
+        j += ",\"faceitLevel\":" + std::to_string(faceitLevel);
+        j += ",\"faceitElo\":" + std::to_string(faceitElo);
+        j += ",\"faceitNickname\":" + util::JsonQuote(faceitNickname);
+        j += ",\"totalMatches\":" + std::to_string(totalMatches);
+        j += ",\"winrate\":" + fmt2(winrate);
+        j += ",\"leetify\":{\"aim\":" + fmt2(leetifyAim) +
+             ",\"utility\":" + fmt2(leetifyUtil) +
+             ",\"positioning\":" + fmt2(leetifyPos) +
+             ",\"clutch\":" + fmt2(leetifyClutch) +
+             ",\"opening\":" + fmt2(leetifyOpening) + "}";
+    }
     j += "}";
     return j;
 }

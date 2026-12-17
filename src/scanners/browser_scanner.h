@@ -3,6 +3,7 @@
 
 #include "util/detection_db.h"
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -18,6 +19,7 @@ struct BrowserHistoryItem {
     int64_t visitCount = 0;
     std::string browser;
     bool suspicious = false;
+    std::string matchedRule;
 };
 
 struct BrowserDownloadItem {
@@ -32,18 +34,23 @@ struct BrowserDownloadItem {
     int state = 1;
     std::string browser;
     bool catalogSuspicious = false;
+    std::string catalogMatchedRule;
+    std::string catalogMatchBasis;
 };
 
 struct HostsEntry {
     std::string ip;
     std::string hostname;
     bool isBlock = false;
+    bool suspicious = false;
+    std::string matchedRule;
 };
 
 struct DnsCacheEntry {
     std::string domain;
     std::string recordType;
     bool suspicious = false;
+    std::string matchedRule;
 };
 
 struct BrowserScanResult {
@@ -51,9 +58,14 @@ struct BrowserScanResult {
     std::vector<BrowserDownloadItem> downloads;
     std::vector<HostsEntry> hosts;
     std::vector<DnsCacheEntry> dns;
+    bool cancelled = false;
+    size_t profilesScanned = 0;
+    size_t profilesFailed = 0;
 };
 
-BrowserScanResult ScanBrowsersHostsAndDns(const core::DetectionDatabase& db);
+BrowserScanResult ScanBrowsersHostsAndDns(const core::DetectionDatabase& db,
+                                          std::atomic<bool>* cancelFlag = nullptr);
+std::wstring ResolveBrowserExecutable(const std::string& browserName);
 std::string HistoryBatchToJson(const std::vector<BrowserHistoryItem>& items, size_t offset, size_t count);
 std::string DownloadsBatchToJson(const std::vector<BrowserDownloadItem>& items, size_t offset, size_t count);
 std::string HostsBatchToJson(const std::vector<HostsEntry>& items);

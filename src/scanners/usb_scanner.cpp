@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <unordered_set>
 
 #pragma comment(lib, "setupapi.lib")
@@ -52,6 +53,74 @@ void ParseVidPidSerial(const std::string& instanceId, std::string& vid, std::str
     if (pp != std::string::npos && pp + 8 <= upper.size()) pid = upper.substr(pp + 4, 4);
     auto slash = instanceId.rfind('\\');
     if (slash != std::string::npos && slash + 1 < instanceId.size()) serial = instanceId.substr(slash + 1);
+}
+
+void InspectMonitorEdid(const std::string& instanceId, MonitorDeviceEntry& m) {
+    std::wstring regPath = L"SYSTEM\\CurrentControlSet\\Enum\\" + util::Utf8ToWide(instanceId) + L"\\Device Parameters";
+    HKEY hKey = nullptr;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, regPath.c_str(), 0, KEY_READ, &hKey) != ERROR_SUCCESS) return;
+    BYTE edid[256]{};
+    DWORD cb = sizeof(edid);
+    DWORD type = 0;
+    LONG rc = RegQueryValueExW(hKey, L"EDID", nullptr, &type, edid, &cb);
+    RegCloseKey(hKey);
+    if (rc != ERROR_SUCCESS || cb < 128) return;
+
+    // 1. Validate 8-byte EDID header (00 FF FF FF FF FF FF 00)
+    static const BYTE kEdidHdr[8] = {0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00};
+    if (std::memcmp(edid, kEdidHdr, 8) != 0) {
+        m.edidSpoofed = true;
+        m.spoofDetail = "Invalid EDID header";
+        return;
+    }
+
+    // 2. Validate 128-byte EDID checksum
+    uint8_t sum = 0;
+    for (int i = 0; i < 128; ++i) sum = static_cast<uint8_t>(sum + edid[i]);
+    if (sum != 0) {
+        m.edidSpoofed = true;
+        m.spoofDetail = "EDID checksum mismatch";
+    }
+
+    // 3. Decode 3-letter PNP manufacturer ID from bytes 8..9 (big-endian 5-bit packed ASCII)
+    uint16_t mfgWord = static_cast<uint16_t>((edid[8] << 8) | edid[9]);
+    char mfgId[4]{};
+    mfgId[0] = static_cast<char>('A' - 1 + ((mfgWord >> 10) & 0x1F));
+    mfgId[1] = static_cast<char>('A' - 1 + ((mfgWord >> 5) & 0x1F));
+    mfgId[2] = static_cast<char>('A' - 1 + (mfgWord & 0x1F));
+    std::string edidMfg(mfgId);
+
+    // 4. Parse 4x 18-byte descriptor blocks (offsets 54, 72, 90, 108) for monitor name (0xFC)
+    std::string edidName;
+    for (int off = 54; off <= 108; off += 18) {
+        if (edid[off] == 0 && edid[off + 1] == 0 && edid[off + 2] == 0 && edid[off + 3] == 0xFC) {
+            for (int k = 5; k < 18; ++k) {
+                char c = static_cast<char>(edid[off + k]);
+                if (c == '\n' || c == '\r' || c == '\0') break;
+                edidName.push_back(c);
+            }
+            while (!edidName.empty() && edidName.back() == ' ') edidName.pop_back();
+        }
+    }
+    if (!edidName.empty() && (m.name.empty() || m.name == m.pnpId || m.name.find("Generic") != std::string::npos)) {
+        m.name = edidName;
+    }
+
+    // 5. Flag capture cards / HDMI passthrough / dummy plugs / EDID spoofers
+    std::string lowAll = util::ToLowerAscii(edidMfg + " " + edidName + " " + m.pnpId);
+    if (edidMfg == "ELG" || edidMfg == "AVR" || edidMfg == "BMD" || edidMfg == "MGW" || edidMfg == "EPC" ||
+        lowAll.find("elgato") != std::string::npos || lowAll.find("avermedia") != std::string::npos ||
+        lowAll.find("capture") != std::string::npos || lowAll.find("hdmi") != std::string::npos && lowAll.find("dummy") != std::string::npos) {
+        m.isCaptureCard = true;
+    }
+    if (m.pnpId.size() >= 3) {
+        std::string regMfg = m.pnpId.substr(0, 3);
+        std::transform(regMfg.begin(), regMfg.end(), regMfg.begin(), ::toupper);
+        if (regMfg != edidMfg && edidMfg[0] >= 'A' && edidMfg[0] <= 'Z') {
+            m.edidSpoofed = true;
+            m.spoofDetail = "EDID vendor mismatch (" + edidMfg + " vs " + regMfg + ")";
+        }
+    }
 }
 
 } // namespace
@@ -109,6 +178,7 @@ UsbScanResult ScanUsbAndMonitors(const core::DetectionDatabase& db) {
                 e.isCaptureCard = rule->isCaptureCard;
                 e.isHidSpoofer = rule->isHidSpoofer;
                 e.threatReason = rule->label;
+                if (e.isHidSpoofer) e.spooferType = rule->label;
             }
             if (e.isCaptureCard) out.captureCards.push_back(e);
             if (e.isHidSpoofer) out.hidSpoofers.push_back(e);
@@ -161,6 +231,7 @@ UsbScanResult ScanUsbAndMonitors(const core::DetectionDatabase& db) {
             if (m.connected && resIdx < activeResolutions.size()) {
                 m.resolution = activeResolutions[resIdx++];
             }
+            InspectMonitorEdid(m.instanceId, m);
             std::string lowPnp = util::ToLowerAscii(m.pnpId + " " + m.name);
             if (lowPnp.find("elg") != std::string::npos || lowPnp.find("avr") != std::string::npos || lowPnp.find("capture") != std::string::npos) {
                 m.isCaptureCard = true;
@@ -168,6 +239,72 @@ UsbScanResult ScanUsbAndMonitors(const core::DetectionDatabase& db) {
             out.monitors.push_back(std::move(m));
         }
         SetupDiDestroyDeviceInfoList(hMon);
+    }
+
+    // 4. Enumerate PCI devices for DMA / FPGA hardware (Xilinx VEN_10EE, Lattice VEN_1204, Screamer/PCILeech)
+    HDEVINFO hPci = SetupDiGetClassDevsW(nullptr, L"PCI", nullptr, DIGCF_ALLCLASSES | DIGCF_PRESENT);
+    if (hPci != INVALID_HANDLE_VALUE) {
+        SP_DEVINFO_DATA did{};
+        did.cbSize = sizeof(did);
+        for (DWORD i = 0; SetupDiEnumDeviceInfo(hPci, i, &did); ++i) {
+            wchar_t idBuf[512]{};
+            if (!SetupDiGetDeviceInstanceIdW(hPci, &did, idBuf, static_cast<DWORD>(std::size(idBuf)), nullptr)) continue;
+            std::string inst = util::WideToUtf8(idBuf);
+            std::string upInst = inst;
+            std::transform(upInst.begin(), upInst.end(), upInst.begin(), ::toupper);
+            bool isFpga = (upInst.find("VEN_10EE") != std::string::npos || upInst.find("VEN_1204") != std::string::npos);
+            std::string desc = GetDevPropString(hPci, &did, DEVPKEY_Device_DeviceDesc);
+            std::string lowDesc = util::ToLowerAscii(desc);
+            if (isFpga || lowDesc.find("pcileech") != std::string::npos || lowDesc.find("screamer") != std::string::npos ||
+                lowDesc.find("captaindma") != std::string::npos) {
+                UsbDeviceEntry dma;
+                dma.connected = true;
+                dma.instanceId = inst;
+                dma.name = desc.empty() ? inst : desc;
+                dma.description = desc;
+                dma.driverDesc = desc;
+                dma.deviceClass = "PCI/FPGA";
+                dma.isHidSpoofer = true;
+                dma.spooferType = "DMA / FPGA";
+                dma.threatReason = "PCIe FPGA / Potential DMA Card";
+                out.hidSpoofers.push_back(std::move(dma));
+            }
+        }
+        SetupDiDestroyDeviceInfoList(hPci);
+    }
+
+    // 5. Detect Interception kernel input filter driver (matching original "Interception driver" / "Interception")
+    {
+        auto regKeyExists = [](const wchar_t* subkey) -> bool {
+            HKEY hk = nullptr;
+            if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, subkey, 0, KEY_READ, &hk) == ERROR_SUCCESS) {
+                RegCloseKey(hk);
+                return true;
+            }
+            return false;
+        };
+        wchar_t sysDir[MAX_PATH]{};
+        GetSystemDirectoryW(sysDir, MAX_PATH);
+        std::wstring kbdSys = std::wstring(sysDir) + L"\\drivers\\keyboard.sys";
+        std::wstring mouSys = std::wstring(sysDir) + L"\\drivers\\mouse.sys";
+        bool hasKbdSvc = regKeyExists(L"SYSTEM\\CurrentControlSet\\Services\\keyboard");
+        bool hasMouSvc = regKeyExists(L"SYSTEM\\CurrentControlSet\\Services\\mouse");
+        bool hasKbdFile = (GetFileAttributesW(kbdSys.c_str()) != INVALID_FILE_ATTRIBUTES);
+        bool hasMouFile = (GetFileAttributesW(mouSys.c_str()) != INVALID_FILE_ATTRIBUTES);
+        if ((hasKbdSvc && hasMouSvc) || (hasKbdFile && hasMouFile)) {
+            UsbDeviceEntry ic;
+            ic.connected = false;
+            ic.name = "Interception driver";
+            ic.description = "Interception keyboard/mouse input driver";
+            ic.instanceId = "DRIVER\\INTERCEPTION";
+            ic.service = "keyboard/mouse";
+            ic.deviceClass = "HID";
+            ic.driverDesc = "Interception";
+            ic.isHidSpoofer = true;
+            ic.spooferType = "Interception";
+            ic.threatReason = "Interception";
+            out.hidSpoofers.push_back(std::move(ic));
+        }
     }
 
     return out;
@@ -190,6 +327,9 @@ std::string UsbDeviceToJson(const UsbDeviceEntry& d) {
     j += "\"service\":" + util::JsonQuote(d.service) + ",";
     j += "\"deviceClass\":" + util::JsonQuote(d.deviceClass) + ",";
     j += "\"driverDesc\":" + util::JsonQuote(d.driverDesc);
+    if (!d.spooferType.empty()) {
+        j += ",\"spooferType\":" + util::JsonQuote(d.spooferType);
+    }
     if (!d.threatReason.empty()) {
         j += ",\"reason\":" + util::JsonQuote(d.threatReason);
     }

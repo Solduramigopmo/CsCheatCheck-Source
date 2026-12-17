@@ -17,14 +17,14 @@ void DetectionDatabase::LoadOfflineDefaults() {
         "cheatengine.org", "guidedhacking.com", "yougame.biz", "lolz.live", "blast.hk",
         "xone.fun", "spirthack.me", "undetek.com", "dragonburn",
         "kernel-bypass.io", "cheat-forum.xyz", "dma-cheats", "clutch-solution.com", "lone-dma",
-        "kmbox", "makcu", "ferrum-dma"
+        "kmbox", "makcu", "ferrum-dma", "cs2-dumper", "hazedumper", "a2x/cs2-dumper"
     };
 
     // Exact filename matches (zero false positives on unrelated system/project files!)
     exactFileNames_ = {
         {"run.bat", "Suspicious launcher script (run.bat)"},
+        {"cs2-dumper.exe", "CS2 Offset Dumper (cs2-dumper)"},
         {"inject.exe", "DLL Injector"},
-        {"injector.exe", "DLL Injector"},
         {"xenos.exe", "DLL Injector (Xenos)"},
         {"xenos64.exe", "DLL Injector (Xenos x64)"},
         {"extreme injector v3.exe", "DLL Injector (Extreme Injector)"},
@@ -51,10 +51,7 @@ void DetectionDatabase::LoadOfflineDefaults() {
         {"leechcore.dll", "DMA Library (LeechCore)"},
         {"cheatengine-x86_64.exe", "Memory Editor (Cheat Engine)"},
         {"cheatengine-i386.exe", "Memory Editor (Cheat Engine)"},
-        {"processhacker.exe", "Process Inspection Tool (Process Hacker)"},
-        {"systeminformer.exe", "Process Inspection Tool (System Informer)"},
         {"reclass.net.exe", "Memory Class Reconstruction (ReClass.NET)"},
-        {"scyllahide.dll", "Anti-Anti-Debug (ScyllaHide)"},
         {"spoofer.exe", "HWID/Device Spoofer"},
         {"vacbypass.exe", "VAC Bypass Tool"},
         {"vac_bypass.exe", "VAC Bypass Tool"},
@@ -90,7 +87,7 @@ void DetectionDatabase::LoadOfflineDefaults() {
         {"extreme injector", "DLL Injector (Extreme Injector)"},
         {"cheatengine", "Memory Editor (Cheat Engine)"},
         {"cheat-engine", "Memory Editor (Cheat Engine)"},
-        {"scyllahide", "Anti-Anti-Debug (ScyllaHide)"},
+        {"cs2-dumper", "CS2 Offset Dumper (cs2-dumper)"},
         {"kmbox", "Hardware Aimbot Device (KMBox)"},
         {"makcu", "Hardware Mouse Spoofer (Makcu)"},
         {"pcileech", "DMA Memory Tool (PCILeech)"},
@@ -124,8 +121,6 @@ void DetectionDatabase::LoadOfflineDefaults() {
 
     processPatterns_ = fileNameSubstrings_;
     processPatterns_.insert(processPatterns_.end(), {
-        {"processhacker", "Process Inspection Tool (Process Hacker)"},
-        {"systeminformer", "Process Inspection Tool (System Informer)"},
         {"reclass", "Memory Inspector (ReClass)"},
         {"x64dbg", "Debugger (x64dbg)"},
         {"x32dbg", "Debugger (x32dbg)"},
@@ -209,10 +204,12 @@ DetectionMatch DetectionDatabase::MatchFileNameOrPath(std::string_view name, std
         }
     }
 
-    // 3. Curated explicit cheat directory path match (only for executable/config files inside)
+    // 3. Curated explicit cheat directory path match (only for cheat loader/payload binaries, never benign drivers/configs like WinDivert or clumsy)
     if (!fullPath.empty() && dot != std::string::npos) {
         std::string_view ext(ln.data() + dot, ln.size() - dot);
-        if (ext == ".exe" || ext == ".dll" || ext == ".sys" || ext == ".cfg" || ext == ".lua") {
+        bool isBenignTool = (ln.rfind("windivert", 0) == 0 || ln == "clumsy.exe" || ln == "default.cfg" ||
+                             ln == "uninstall.exe" || ln == "unins000.exe");
+        if (!isBenignTool && (ext == ".exe" || ext == ".dll")) {
             std::string lp = util::ToLowerAscii(fullPath);
             for (const auto& [ppat, rule] : pathPatterns_) {
                 if (lp.find(ppat) != std::string::npos) {

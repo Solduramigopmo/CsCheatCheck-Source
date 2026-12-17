@@ -1,5 +1,6 @@
 // src/scanners/recent_actions.cpp
 #include "scanners/recent_actions.h"
+#include "scanners/forensic_collectors.h"
 #include "util/json_util.h"
 #include "util/win_util.h"
 
@@ -1834,6 +1835,7 @@ void ScanLastActivity(const core::DetectionDatabase& db, const RecentActionsCall
     if (cb.onLastActivityProgress) cb.onLastActivityProgress("Reading Registry & Installed Apps...", 28, 100);
     CollectUninstallAndMsi(db, iconCache, items);
     CollectWindowsArtifacts(db, iconCache, items);
+    CollectExtendedForensicArtifacts(db, cb, items);
 
     if (cb.onLastActivityProgress) cb.onLastActivityProgress("Reading USN Journal...", 40, 100);
     CollectUsnJournal(db, cb, items);

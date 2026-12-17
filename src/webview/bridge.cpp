@@ -40,6 +40,7 @@ Bridge::Bridge(WebViewWindow& window) : win_(window) {
 Bridge::~Bridge() {
     shuttingDown_.store(true);
     memoryScanCancel_.store(true);
+    browserScanCancel_.store(true);
 }
 
 void Bridge::CallJs(const std::string& js) {
@@ -247,11 +248,35 @@ void Bridge::OnMessage(const std::string& msg) {
         return;
     }
 
-    // Recent Actions, Browsers, USB, DevEnv
+    // Recent Actions, Browsers, USB, DevEnv, Screenshots
     if (msg == "startRecentActions") { StartRecentActionsScan(); return; }
     if (msg == "startBrowserHistory") { StartBrowserHistoryScan(); return; }
+    if (msg == "cancelBrowserScan") { browserScanCancel_.store(true); return; }
     if (msg == "startUsbScan") { StartUsbScan(); return; }
     if (msg == "startDevEnvScan") { StartDevEnvScan(); return; }
+    if (msg == "takeScreenshots") {
+        std::thread([this]() {
+            std::string gpu;
+            {
+                std::lock_guard<std::mutex> lk(stateMtx_);
+                gpu = cachedSysInfo_.gpu;
+            }
+            auto overlays = scanners::EnumerateOverlayWindows(win_.Hwnd());
+            auto shots = scanners::CaptureAllMonitorScreenshots(gpu, overlays);
+            {
+                std::lock_guard<std::mutex> lk(stateMtx_);
+                cachedScreenshots_ = shots;
+            }
+            for (const auto& s : shots) {
+                CallJs("window.addGameScreenshot && window.addGameScreenshot(" +
+                       std::to_string(s.monitorIndex) + "," + std::to_string(s.totalMonitors) + "," +
+                       std::to_string(s.width) + "," + std::to_string(s.height) + "," +
+                       util::JsonQuote(s.method) + "," + util::JsonQuote(s.gpuName) + "," +
+                       util::JsonQuote(s.dataUrl) + ");");
+            }
+        }).detach();
+        return;
+    }
 }
 
 void Bridge::SendEnvironmentInfo() {
@@ -349,18 +374,22 @@ void Bridge::StartUsbScan() {
 
 void Bridge::StartBrowserHistoryScan() {
     if (browserScanRunning_.exchange(true)) return;
+    browserScanCancel_.store(false);
     std::thread([this]() {
         CallJs("window.startBrowserHistoryScan && window.startBrowserHistoryScan();");
+        CallJs("window.startBrowserDownloadsScan && window.startBrowserDownloadsScan();");
         CallJs("window.startDnsScan && window.startDnsScan();");
-        auto res = scanners::ScanBrowsersHostsAndDns(db_);
+        auto res = scanners::ScanBrowsersHostsAndDns(db_, &browserScanCancel_);
 
         // Send history & downloads in chunks to keep JS responsive
         constexpr size_t kChunk = 250;
         for (size_t i = 0; i < res.history.size(); i += kChunk) {
+            if (browserScanCancel_.load()) break;
             CallJs("window.addBrowserHistoryBatch && window.addBrowserHistoryBatch(" +
                    scanners::HistoryBatchToJson(res.history, i, kChunk) + ");");
         }
         for (size_t i = 0; i < res.downloads.size(); i += kChunk) {
+            if (browserScanCancel_.load()) break;
             CallJs("window.addBrowserDownloadBatch && window.addBrowserDownloadBatch(" +
                    scanners::DownloadsBatchToJson(res.downloads, i, kChunk) + ");");
         }
@@ -375,18 +404,31 @@ void Bridge::StartBrowserHistoryScan() {
         }
         for (const auto& d : res.downloads) {
             if (d.catalogSuspicious) {
-                dossier_.RecordDetection("Browser Downloads", "file", d.filename, d.targetPath, "Download rule", d.url, "browser_history");
+                dossier_.RecordDetection("Browser Downloads", "file", d.filename, d.targetPath,
+                                         d.catalogMatchedRule.empty() ? "Download rule" : d.catalogMatchedRule,
+                                         d.url, "browser_history");
+                anyBrowserSus = true;
+            }
+        }
+        for (const auto& ho : res.hosts) {
+            if (ho.suspicious) {
+                dossier_.RecordDetection("Hosts File", "browser", ho.hostname, ho.ip + " -> " + ho.hostname,
+                                         ho.matchedRule.empty() ? "Hosts rule match" : ho.matchedRule,
+                                         "Blocking is not proof of execution", "browser_history");
                 anyBrowserSus = true;
             }
         }
         for (const auto& dn : res.dns) {
             if (dn.suspicious) {
-                dossier_.RecordDetection("DNS Cache", "dns", dn.domain, dn.domain, "Suspicious domain", dn.recordType, "browser_history");
+                dossier_.RecordDetection("DNS Cache", "dns", dn.domain, dn.domain,
+                                         dn.matchedRule.empty() ? "Suspicious domain" : dn.matchedRule,
+                                         dn.recordType, "browser_history");
                 anyBrowserSus = true;
             }
         }
         if (anyBrowserSus) { dossier_.Save(); PushDossierToUi(); }
         CallJs("window.completeDnsScan && window.completeDnsScan();");
+        CallJs("window.completeBrowserDownloadsScan && window.completeBrowserDownloadsScan();");
         CallJs("window.completeBrowserHistoryScan && window.completeBrowserHistoryScan();");
         browserScanRunning_.store(false);
     }).detach();

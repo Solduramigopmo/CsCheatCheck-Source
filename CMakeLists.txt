@@ -32,6 +32,7 @@ add_executable(CsCheatCheck WIN32
     src/scanners/memory_scanner.cpp
     src/scanners/file_scanner.cpp
     src/scanners/recent_actions.cpp
+    src/scanners/forensic_collectors.cpp
     resources/app.rc
 )
 
@@ -74,4 +75,5 @@ target_link_libraries(CsCheatCheck PRIVATE
     version
     winhttp
     esent
+    crypt32
 )

@@ -985,6 +985,200 @@ DevEnvScanResult ScanDevEnvironment(const core::DetectionDatabase& db,
         std::string ds = firstExisting({up + "\\.deepseek"});
         if (!ds.empty()) addTool("deepseek", "DeepSeek", "ai_tool", ds, "", "");
     }
+    // Extended VS Code / AI IDE Forks (matching DevEnv_L5: Windsurf, Antigravity, Kiro, Qoder, Trae, Void, PearAI, Positron, Aide)
+    {
+        struct ForkDef { const char* id; const char* name; const char* appSub; const char* exeSub; };
+        static const ForkDef kForks[] = {
+            {"windsurf",    "Windsurf",    "\\Windsurf",    "\\Programs\\Windsurf\\Windsurf.exe"},
+            {"antigravity", "Antigravity", "\\Antigravity", "\\Programs\\Antigravity\\Antigravity.exe"},
+            {"kiro",        "Kiro",        "\\Kiro",        "\\Programs\\Kiro\\Kiro.exe"},
+            {"qoder",       "Qoder",       "\\Qoder",       "\\Programs\\Qoder\\Qoder.exe"},
+            {"trae",        "Trae",        "\\Trae",        "\\Programs\\Trae\\Trae.exe"},
+            {"void-ide",    "Void",        "\\Void",        "\\Programs\\Void\\Void.exe"},
+            {"pearai",      "PearAI",      "\\PearAI",      "\\Programs\\PearAI\\PearAI.exe"},
+            {"positron",    "Positron",    "\\Positron",    "\\Programs\\Positron\\Positron.exe"},
+            {"aide",        "Aide",        "\\Aide",        "\\Programs\\Aide\\Aide.exe"},
+        };
+        for (const auto& fk : kForks) {
+            std::string exe = firstExisting({la + fk.exeSub});
+            std::string cfg = firstExisting({ro + fk.appSub});
+            if (!exe.empty() || !cfg.empty()) {
+                addTool(fk.id, fk.name, "ai_tool", !cfg.empty() ? cfg : fs::path(exe).parent_path().string(), exe, "");
+            }
+        }
+    }
+    // Claude Desktop MSIX package check (Packages\Claude_pzs8sxrjxfjjc)
+    {
+        std::string msix = firstExisting({la + "\\Packages\\Claude_pzs8sxrjxfjjc\\LocalCache\\Roaming\\Claude"});
+        if (!msix.empty()) {
+            addTool("claude-desktop", "Claude Desktop", "ai_tool", msix, "", "");
+        }
+    }
+    // OpenAI Codex MSIX package check (Packages\OpenAI.Codex_2p2nqsd0c76g0)
+    {
+        std::string msix = firstExisting({la + "\\Packages\\OpenAI.Codex_2p2nqsd0c76g0"});
+        if (!msix.empty()) {
+            addTool("chatgpt-codex", "ChatGPT / Codex", "ai_tool", msix, "", "");
+        }
+    }
+
+    // ==================== 10B. DEVOPS & CONTAINERS ("devops", matching DevEnv_L21) ====================
+    {
+        std::string pd = GetEnvUtf8(L"PROGRAMDATA");
+        if (pd.empty()) pd = "C:\\ProgramData";
+        auto regKeyExists = [](HKEY root, const wchar_t* sub) -> bool {
+            HKEY h = nullptr;
+            if (RegOpenKeyExW(root, sub, 0, KEY_READ, &h) == ERROR_SUCCESS) { RegCloseKey(h); return true; }
+            return false;
+        };
+
+        // Docker Desktop
+        {
+            std::string exe = firstExisting({pf + "\\Docker\\Docker\\Docker Desktop.exe", FindInPath(L"docker.exe")});
+            std::string dir = firstExisting({up + "\\.docker", ro + "\\Docker", la + "\\Docker"});
+            if (!exe.empty() || !dir.empty() || regKeyExists(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Docker Inc.\\Docker")) {
+                addTool("docker-desktop", "Docker Desktop", "devops", !dir.empty() ? dir : fs::path(exe).parent_path().string(), exe, "");
+            }
+        }
+        // Podman / Podman Desktop
+        {
+            std::string exe = firstExisting({la + "\\Programs\\podman-desktop\\Podman Desktop.exe", pf + "\\RedHat\\Podman\\podman.exe", FindInPath(L"podman.exe")});
+            std::string dir = firstExisting({ro + "\\Podman Desktop", up + "\\.config\\containers"});
+            if (!exe.empty() || !dir.empty()) {
+                addTool("podman-desktop", "Podman Desktop", "devops", !dir.empty() ? dir : fs::path(exe).parent_path().string(), exe, "");
+            }
+        }
+        // Rancher Desktop
+        {
+            std::string exe = firstExisting({la + "\\Programs\\Rancher Desktop\\Rancher Desktop.exe"});
+            std::string dir = firstExisting({ro + "\\rancher-desktop", la + "\\rancher-desktop"});
+            if (!exe.empty() || !dir.empty()) {
+                addTool("rancher-desktop", "Rancher Desktop", "devops", !dir.empty() ? dir : fs::path(exe).parent_path().string(), exe, "");
+            }
+        }
+        // Kubernetes kubectl
+        {
+            std::string exe = firstExisting({pf + "\\Kubernetes\\kubectl.exe", la + "\\Programs\\Kubernetes\\kubectl.exe", FindInPath(L"kubectl.exe")});
+            std::string dir = firstExisting({up + "\\.kube"});
+            if (!exe.empty() || !dir.empty()) {
+                addTool("kubectl", "Kubernetes kubectl", "devops", !dir.empty() ? dir : fs::path(exe).parent_path().string(), exe, "");
+            }
+        }
+        // Helm
+        {
+            std::string exe = firstExisting({la + "\\Programs\\Helm\\helm.exe", FindInPath(L"helm.exe")});
+            std::string dir = firstExisting({ro + "\\helm"});
+            if (!exe.empty() || !dir.empty()) {
+                addTool("helm", "Helm", "devops", !dir.empty() ? dir : fs::path(exe).parent_path().string(), exe, "");
+            }
+        }
+        // Minikube / Kind / Terraform / Vagrant
+        {
+            std::string mk = firstExisting({la + "\\Programs\\minikube\\minikube.exe", FindInPath(L"minikube.exe"), up + "\\.minikube"});
+            if (!mk.empty()) addTool("minikube", "Minikube", "devops", fs::is_regular_file(mk, ec) ? fs::path(mk).parent_path().string() : mk, fs::is_regular_file(mk, ec) ? mk : "", "");
+            std::string kd = FindInPath(L"kind.exe");
+            if (!kd.empty()) addTool("kind", "Kind", "devops", fs::path(kd).parent_path().string(), kd, "");
+            std::string tf = FindInPath(L"terraform.exe");
+            if (!tf.empty()) addTool("terraform", "Terraform", "devops", fs::path(tf).parent_path().string(), tf, "");
+            std::string vg = FindInPath(L"vagrant.exe");
+            if (!vg.empty()) addTool("vagrant", "Vagrant", "devops", fs::path(vg).parent_path().string(), vg, "");
+        }
+
+        // ==================== 10C. DATABASE CLIENTS ("ide", matching DevEnv_L23) ====================
+        // DBeaver
+        {
+            std::string exe = firstExisting({pf + "\\DBeaver\\dbeaver.exe", la + "\\DBeaver\\dbeaver.exe", pf + "\\DBeaver CE\\dbeaver.exe"});
+            std::string dir = firstExisting({ro + "\\DBeaverData"});
+            if (!exe.empty() || !dir.empty()) {
+                addTool("dbeaver", "DBeaver", "ide", !dir.empty() ? dir : fs::path(exe).parent_path().string(), exe, "");
+            }
+        }
+        // SQL Server Management Studio (SSMS)
+        {
+            std::string exe = firstExisting({
+                pf86 + "\\Microsoft SQL Server Management Studio 20\\Common7\\IDE\\Ssms.exe",
+                pf86 + "\\Microsoft SQL Server Management Studio 19\\Common7\\IDE\\Ssms.exe",
+                pf86 + "\\Microsoft SQL Server Management Studio 18\\Common7\\IDE\\Ssms.exe",
+                pf + "\\Microsoft SQL Server Management Studio 21\\Release\\Common7\\IDE\\SSMS.exe"
+            });
+            std::string dir = firstExisting({ro + "\\Microsoft\\SQL Server Management Studio"});
+            if (!exe.empty() || !dir.empty()) {
+                addTool("ssms", "SQL Server Management Studio", "ide", !dir.empty() ? dir : fs::path(exe).parent_path().string(), exe, "");
+            }
+        }
+        // HeidiSQL
+        {
+            std::string exe = firstExisting({pf + "\\HeidiSQL\\heidisql.exe", la + "\\Programs\\HeidiSQL\\heidisql.exe"});
+            std::string dir = firstExisting({ro + "\\HeidiSQL"});
+            if (!exe.empty() || !dir.empty() || regKeyExists(HKEY_CURRENT_USER, L"Software\\HeidiSQL\\Servers")) {
+                addTool("heidisql", "HeidiSQL", "ide", !dir.empty() ? dir : (!exe.empty() ? fs::path(exe).parent_path().string() : "HKCU\\Software\\HeidiSQL"), exe, "");
+            }
+        }
+        // pgAdmin 4
+        {
+            std::string exe = firstExisting({pf + "\\pgAdmin 4\\runtime\\pgAdmin4.exe", la + "\\Programs\\pgAdmin 4\\runtime\\pgAdmin4.exe"});
+            std::string dir = firstExisting({ro + "\\pgAdmin"});
+            if (!exe.empty() || !dir.empty()) {
+                addTool("pgadmin", "pgAdmin 4", "ide", !dir.empty() ? dir : fs::path(exe).parent_path().string(), exe, "");
+            }
+        }
+        // MySQL Workbench
+        {
+            std::string exe = firstExisting({pf + "\\MySQL\\MySQL Workbench 8.0 CE\\MySQLWorkbench.exe", pf + "\\MySQL\\MySQL Workbench 8.0\\MySQLWorkbench.exe"});
+            std::string dir = firstExisting({ro + "\\MySQL\\Workbench"});
+            if (!exe.empty() || !dir.empty()) {
+                addTool("mysql-workbench", "MySQL Workbench", "ide", !dir.empty() ? dir : fs::path(exe).parent_path().string(), exe, "");
+            }
+        }
+        // MongoDB Compass & Redis Insight
+        {
+            std::string mc = firstExisting({la + "\\MongoDBCompass\\MongoDBCompass.exe", ro + "\\MongoDB Compass"});
+            if (!mc.empty()) addTool("mongodb-compass", "MongoDB Compass", "ide", fs::is_regular_file(mc, ec) ? fs::path(mc).parent_path().string() : mc, fs::is_regular_file(mc, ec) ? mc : "", "");
+            std::string ri = firstExisting({la + "\\Programs\\Redis Insight\\Redis Insight.exe", ro + "\\RedisInsight"});
+            if (!ri.empty()) addTool("redis-insight", "Redis Insight", "ide", fs::is_regular_file(ri, ec) ? fs::path(ri).parent_path().string() : ri, fs::is_regular_file(ri, ec) ? ri : "", "");
+        }
+
+        // ==================== 10D. VIRTUALIZATION & SANDBOXES ("other", matching DevEnv_L25) ====================
+        // VMware Workstation / Player
+        {
+            std::string exe = firstExisting({pf86 + "\\VMware\\VMware Workstation\\vmware.exe", pf + "\\VMware\\VMware Workstation\\vmware.exe", pf86 + "\\VMware\\VMware Player\\vmplayer.exe"});
+            std::string dir = firstExisting({ro + "\\VMware", up + "\\Documents\\Virtual Machines"});
+            if (!exe.empty() || regKeyExists(HKEY_LOCAL_MACHINE, L"SOFTWARE\\VMware, Inc.\\VMware Workstation") ||
+                regKeyExists(HKEY_LOCAL_MACHINE, L"SOFTWARE\\VMware, Inc.\\VMware Player")) {
+                addTool("vmware-workstation", "VMware Workstation", "other", !exe.empty() ? fs::path(exe).parent_path().string() : dir, exe, "");
+            }
+        }
+        // Oracle VirtualBox
+        {
+            std::string exe = firstExisting({pf + "\\Oracle\\VirtualBox\\VirtualBox.exe"});
+            std::string dir = firstExisting({up + "\\.VirtualBox", up + "\\VirtualBox VMs"});
+            if (!exe.empty() || !dir.empty() || regKeyExists(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\VBoxDrv")) {
+                addTool("virtualbox", "Oracle VirtualBox", "other", !exe.empty() ? fs::path(exe).parent_path().string() : dir, exe, "");
+            }
+        }
+        // Hyper-V
+        {
+            if (regKeyExists(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\vmms") &&
+                fs::exists("C:\\Windows\\System32\\vmms.exe", ec)) {
+                addTool("hyper-v", "Hyper-V Manager", "other", "C:\\Windows\\System32", "C:\\Windows\\System32\\vmms.exe", "");
+            }
+        }
+        // QEMU
+        {
+            std::string exe = firstExisting({pf + "\\qemu\\qemu-system-x86_64.exe", FindInPath(L"qemu-system-x86_64.exe")});
+            if (!exe.empty() || regKeyExists(HKEY_LOCAL_MACHINE, L"SOFTWARE\\QEMU")) {
+                addTool("qemu", "QEMU", "other", !exe.empty() ? fs::path(exe).parent_path().string() : "HKLM\\SOFTWARE\\QEMU", exe, "");
+            }
+        }
+        // Sandboxie-Plus
+        {
+            std::string exe = firstExisting({pf + "\\Sandboxie-Plus\\SandMan.exe", pf + "\\Sandboxie\\Start.exe"});
+            if (!exe.empty() || regKeyExists(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\SbieDrv") ||
+                fs::exists(pd + "\\Sandboxie\\Sandboxie.ini", ec)) {
+                addTool("sandboxie-plus", "Sandboxie-Plus", "other", !exe.empty() ? fs::path(exe).parent_path().string() : (pd + "\\Sandboxie"), exe, "");
+            }
+        }
+    }
 
     if (progressCb) progressCb(4, 6, "Scanning IDE recent workspaces & projects...");
 
@@ -1285,6 +1479,157 @@ DevEnvScanResult ScanDevEnvironment(const core::DetectionDatabase& db,
                 else if (scanRoot == "C:\\tools" && (ext == ".exe" || ext == ".py" || ext == ".java" || ext == ".txt")) {
                     pushArtifact(ext == ".java" ? "ghidra" : (ext == ".py" ? "python" : "ida"),
                                  de.path(), ext == ".exe" ? "Build Output" : "Script");
+                }
+            }
+        }
+    }
+
+    // 12D. Deep AI Agent, DevOps, DB Client & Virtualization Artifacts (matching DevEnv_L15/L21/L23/L25)
+    {
+        struct ExactArtifact { const char* toolId; std::string path; const char* type; };
+        std::vector<ExactArtifact> exacts = {
+            {"claude-code",       up + "\\.claude\\history.jsonl",                                   "history"},
+            {"claude-code",       up + "\\.claude\\settings.json",                                   "config"},
+            {"claude-desktop",    ro + "\\Claude\\claude_desktop_config.json",                       "mcp_server"},
+            {"claude-desktop",    la + "\\Packages\\Claude_pzs8sxrjxfjjc\\LocalCache\\Roaming\\Claude\\claude_desktop_config.json", "mcp_server"},
+            {"cursor",            up + "\\.cursor\\ai-tracking\\ai-code-tracking.db",                "tracking_db"},
+            {"cursor",            up + "\\.cursor\\prompt_history.json",                             "history"},
+            {"cursor",            up + "\\.cursor\\mcp.json",                                        "mcp_server"},
+            {"chatgpt-codex",     up + "\\.codex\\config.toml",                                      "config"},
+            {"chatgpt-codex",     up + "\\.codex\\session_index.jsonl",                              "session"},
+            {"chatgpt-codex",     up + "\\.codex\\state_5.sqlite",                                   "database"},
+            {"github-copilot",    up + "\\.copilot\\hosts.json",                                     "account"},
+            {"docker-desktop",    ro + "\\Docker\\settings.json",                                    "config"},
+            {"docker-desktop",    up + "\\.docker\\config.json",                                     "config"},
+            {"docker-desktop",    la + "\\Docker\\wsl\\data\\ext4.vhdx",                             "disk_image"},
+            {"kubectl",           up + "\\.kube\\config",                                            "kubeconfig"},
+            {"helm",              ro + "\\helm\\repositories.yaml",                                  "config"},
+            {"dbeaver",           ro + "\\DBeaverData\\workspace6\\General\\.dbeaver\\data-sources.json", "connection"},
+            {"pgadmin",           ro + "\\pgAdmin\\pgadmin4.db",                                     "database"},
+            {"mysql-workbench",   ro + "\\MySQL\\Workbench\\connections.xml",                        "connection"},
+            {"vmware-workstation",ro + "\\VMware\\inventory.vmls",                                   "vm_config"},
+            {"vmware-workstation",ro + "\\VMware\\preferences.ini",                                  "config"},
+            {"virtualbox",        up + "\\.VirtualBox\\VirtualBox.xml",                              "vm_config"},
+            {"sandboxie-plus",    "C:\\ProgramData\\Sandboxie\\Sandboxie.ini",                       "config"},
+            {"claude-code",       up + "\\.claude\\.credentials.json",                               "config"},
+            {"claude-desktop",    ro + "\\Claude\\git-worktrees.json",                               "config"},
+            {"chatgpt-codex",     up + "\\.codex\\.codex-global-state.json",                         "config"},
+            {"docker-desktop",    ro + "\\Docker\\settings-store.json",                              "config"},
+            {"docker-desktop",    up + "\\.docker\\daemon.json",                                     "config"},
+            {"podman-desktop",    ro + "\\containers\\containers.conf",                              "config"},
+            {"podman-desktop",    ro + "\\containers\\registries.conf",                              "config"},
+            {"rancher-desktop",   ro + "\\rancher-desktop\\rd-engine.json",                          "config"},
+            {"dbeaver",           ro + "\\DBeaverData\\workspace6\\General\\.dbeaver\\credentials-config.json", "connection"},
+            {"heidisql",          ro + "\\HeidiSQL\\portable_settings.txt",                          "config"},
+            {"heidisql",          ro + "\\HeidiSQL\\sessions.txt",                                   "connection"},
+            {"heidisql",          ro + "\\HeidiSQL\\snippets.ini",                                   "sql_script"},
+            {"mysql-workbench",   ro + "\\MySQL\\Workbench\\server_instances.xml",                   "server_instance"},
+            {"ida-pro",           ro + "\\Hex-Rays\\IDA Pro\\proccache.lst",                         "config"},
+            {"ida-pro",           ro + "\\Hex-Rays\\IDA Pro\\idauser.cfg",                           "config"},
+            {"dnspy",             ro + "\\dnSpy\\dnSpy.xml",                                         "config"},
+            {"ilspy",             ro + "\\ICSharpCode\\ILSpy.xml",                                   "config"},
+            {"ilspy",             up + "\\.dotnet\\tools\\ilspycmd.exe",                             "re_tool"},
+            {"dotpeek",           up + "\\.dotPeek\\symbolCacheIndex.dat",                           "config"},
+            {"jetbrains",         la + "\\JetBrains\\Toolbox\\state.json",                           "config"},
+            {"ccache",            la + "\\ccache\\ccache.conf",                                      "config"},
+            {"ccache",            up + "\\.ccache\\ccache.conf",                                     "config"},
+            {"rust",              up + "\\.cargo\\.crates.toml",                                     "config"},
+        };
+        for (const auto& ea : exacts) {
+            if (fs::exists(ea.path, ec)) {
+                pushArtifact(ea.toolId, ea.path, ea.type);
+            }
+        }
+    }
+
+    // 12E. Deep RE/Anti-Debug Plugin & Python RE Package & VM Disk Scanner (DevEnv_L9/L11/L25)
+    {
+        // x64dbg anti-debug plugins & configs
+        static const char* kAntiDbgPlugins[] = {"scyllahide", "sharpod", "titanhide", "swissarmyknife", "xanalyzer", "titanengine"};
+        for (const auto& t : res.tools) {
+            if (t.id == "x64dbg" && !t.installPath.empty()) {
+                for (const char* sub : {"\\x64\\plugins", "\\x32\\plugins", "\\release\\x64\\plugins", "\\release\\x32\\plugins"}) {
+                    fs::path pdir = fs::path(t.installPath + sub);
+                    if (!fs::exists(pdir, ec)) continue;
+                    for (const auto& ent : fs::directory_iterator(pdir, ec)) {
+                        if (!ent.is_regular_file(ec)) continue;
+                        std::string fn = util::ToLowerAscii(ent.path().filename().string());
+                        for (const char* ad : kAntiDbgPlugins) {
+                            if (fn.find(ad) != std::string::npos) {
+                                DevArtifactInfo a;
+                                a.toolId = "x64dbg";
+                                a.name = ent.path().filename().string();
+                                a.path = ent.path().string();
+                                a.type = "anti_debug_plugin";
+                                a.suspicious = true;
+                                a.matchedRule = "x64dbg anti-debug plugin (" + std::string(ad) + ")";
+                                res.artifacts.push_back(std::move(a));
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Python RE packages in LocalAppData\Programs\Python\*\Lib\site-packages
+        static const char* kPyRePkgs[] = {
+            "frida", "pymem", "capstone", "unicorn", "keystone", "pefile",
+            "angr", "r2pipe", "scapy", "pymeow", "readwritememory", "pyinjector"
+        };
+        fs::path pyRoot = fs::path(la + "\\Programs\\Python");
+        if (fs::exists(pyRoot, ec)) {
+            for (const auto& pyVer : fs::directory_iterator(pyRoot, ec)) {
+                fs::path sp = pyVer.path() / L"Lib" / L"site-packages";
+                if (!fs::exists(sp, ec)) continue;
+                for (const auto& pkg : fs::directory_iterator(sp, ec)) {
+                    std::string pn = util::ToLowerAscii(pkg.path().filename().string());
+                    for (const char* rp : kPyRePkgs) {
+                        if (pn == rp || pn.rfind(std::string(rp) + "-", 0) == 0) {
+                            pushArtifact("python", pkg.path(), "re_package");
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        // VMware / VirtualBox / Hyper-V VM configs & disks
+        for (const std::string& vmDir : std::vector<std::string>{
+                up + "\\Documents\\Virtual Machines",
+                up + "\\VirtualBox VMs",
+                up + "\\Documents\\Hyper-V\\Virtual Hard Disks"}) {
+            if (!fs::exists(vmDir, ec)) continue;
+            for (const auto& ent : fs::recursive_directory_iterator(vmDir, fs::directory_options::skip_permission_denied, ec)) {
+                if (res.artifacts.size() >= 600) break;
+                if (!ent.is_regular_file(ec)) continue;
+                std::string ext = util::ToLowerAscii(ent.path().extension().string());
+                if (ext == ".vmx" || ext == ".vmdk" || ext == ".vmsn") pushArtifact("vmware-workstation", ent.path(), "vm_disk");
+                else if (ext == ".vbox" || ext == ".vdi") pushArtifact("virtualbox", ent.path(), "vm_disk");
+                else if (ext == ".vmcx" || ext == ".vhdx") pushArtifact("hyper-v", ent.path(), "vm_disk");
+                else if (ext == ".qcow2") pushArtifact("qemu", ent.path(), "vm_disk");
+            }
+        }
+
+        // Cheat Engine .ct <ProcessName> target extraction
+        for (auto& a : res.artifacts) {
+            if (a.toolId == "cheat-engine" && a.type == "Cheat Table" && !a.path.empty()) {
+                std::ifstream ctin(a.path);
+                if (ctin) {
+                    std::string buf(4096, '\0');
+                    ctin.read(buf.data(), buf.size());
+                    buf.resize(static_cast<size_t>(ctin.gcount()));
+                    auto p1 = buf.find("<ProcessName>");
+                    auto p2 = buf.find("</ProcessName>");
+                    if (p1 != std::string::npos && p2 != std::string::npos && p2 > p1 + 13) {
+                        std::string tgt = buf.substr(p1 + 13, p2 - (p1 + 13));
+                        a.name += " (CT target: " + tgt + ")";
+                        std::string tl = util::ToLowerAscii(tgt);
+                        if (tl.find("cs2") != std::string::npos || tl.find("csgo") != std::string::npos) {
+                            a.suspicious = true;
+                            a.matchedRule = "Cheat Table targeting " + tgt;
+                        }
+                    }
                 }
             }
         }

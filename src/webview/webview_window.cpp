@@ -149,11 +149,14 @@ void WebViewWindow::OnShowAgreement() {
     if (!hwnd_) return;
     int cornerPref = 2; // DWMWCP_ROUND for Agreement and Main card
     DwmSetWindowAttribute(hwnd_, 33 /*DWMWA_WINDOW_CORNER_PREFERENCE*/, &cornerPref, sizeof(cornerPref));
+    ResizeCentered(660, 570);
 }
 
 void WebViewWindow::ExpandToMain() {
-    OnShowAgreement();
-    ResizeCentered(1280, 800);
+    if (!hwnd_) return;
+    int cornerPref = 2;
+    DwmSetWindowAttribute(hwnd_, 33 /*DWMWA_WINDOW_CORNER_PREFERENCE*/, &cornerPref, sizeof(cornerPref));
+    ResizeCentered(1380, 700);
 }
 
 void WebViewWindow::Minimize() {

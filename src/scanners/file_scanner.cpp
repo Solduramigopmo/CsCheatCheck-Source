@@ -501,10 +501,15 @@ std::string FileIndexManager::QueryPageJson(const std::string& queryArg) const {
         }
     }
 
-    // Parse search operators (ext:, parent:, size:>, size:<, plain text terms)
-    std::string extOp, parentOp;
+    // Parse full Everything-style search operators (matching sub_1400DCC50):
+    // ext:, parent:/infolder:/nosubfolders:, size:>/size:<, wfn:/wholefilename:/exact:,
+    // startwith:, endwith:, len:/length:, depth:/parents:, type:file|folder, empty:
+    std::string extOp, parentOp, exactNameOp, startsWithOp, endsWithOp, typeOp;
     int64_t minSize = -1, maxSize = -1;
+    int targetLen = -1, targetDepth = -1;
+    bool exactParentOnly = false, emptyOnly = false;
     std::vector<std::string> textTerms;
+    std::vector<std::string> excludeTerms;
     {
         std::istringstream iss(searchRaw);
         std::string tok;
@@ -515,10 +520,41 @@ std::string FileIndexManager::QueryPageJson(const std::string& queryArg) const {
                 if (!extOp.empty() && extOp[0] != '.' && extOp != "<dir>") extOp = "." + extOp;
             } else if (low.rfind("parent:", 0) == 0) {
                 parentOp = low.substr(7);
+                exactParentOnly = true;
+            } else if (low.rfind("infolder:", 0) == 0) {
+                parentOp = low.substr(9);
+                exactParentOnly = false;
+            } else if (low.rfind("nosubfolders:", 0) == 0) {
+                parentOp = low.substr(13);
+                exactParentOnly = true;
+            } else if (low.rfind("wfn:", 0) == 0) {
+                exactNameOp = low.substr(4);
+            } else if (low.rfind("wholefilename:", 0) == 0) {
+                exactNameOp = low.substr(14);
+            } else if (low.rfind("exact:", 0) == 0) {
+                exactNameOp = low.substr(6);
+            } else if (low.rfind("startwith:", 0) == 0) {
+                startsWithOp = low.substr(10);
+            } else if (low.rfind("endwith:", 0) == 0) {
+                endsWithOp = low.substr(8);
+            } else if (low.rfind("len:", 0) == 0) {
+                targetLen = std::atoi(low.substr(4).c_str());
+            } else if (low.rfind("length:", 0) == 0) {
+                targetLen = std::atoi(low.substr(7).c_str());
+            } else if (low.rfind("depth:", 0) == 0) {
+                targetDepth = std::atoi(low.substr(6).c_str());
+            } else if (low.rfind("parents:", 0) == 0) {
+                targetDepth = std::atoi(low.substr(8).c_str());
+            } else if (low.rfind("type:", 0) == 0) {
+                typeOp = low.substr(5);
+            } else if (low == "empty:" || low == "empty:1") {
+                emptyOnly = true;
             } else if (low.rfind("size:>", 0) == 0) {
                 minSize = ParseHumanSize(low.substr(6));
             } else if (low.rfind("size:<", 0) == 0) {
                 maxSize = ParseHumanSize(low.substr(6));
+            } else if (low.size() > 1 && low[0] == '!') {
+                excludeTerms.push_back(low.substr(1));
             } else {
                 textTerms.push_back(low);
             }
@@ -541,14 +577,30 @@ std::string FileIndexManager::QueryPageJson(const std::string& queryArg) const {
             if (mode == CatMode::Renamed && f.historyCount == 0) continue;
             if (mode == CatMode::ExtList && extFilter.count(f.ext) == 0) continue;
             if (!extOp.empty() && f.ext != extOp) continue;
-
-            if (!parentOp.empty()) {
-                const std::string& pdir = (f.dirIndex < dirPaths_.size()) ? dirPaths_[f.dirIndex] : "";
-                if (!util::ContainsCI(pdir, parentOp)) continue;
+            if (!typeOp.empty()) {
+                if ((typeOp == "folder" || typeOp == "dir") && !f.isDir) continue;
+                if (typeOp == "file" && f.isDir) continue;
             }
-            if (!textTerms.empty()) {
+            if (targetLen >= 0 && static_cast<int>(f.name.size()) != targetLen) continue;
+
+            const std::string& pdir = (f.dirIndex < dirPaths_.size()) ? dirPaths_[f.dirIndex] : "";
+            if (targetDepth >= 0) {
+                int depth = static_cast<int>(std::count(pdir.begin(), pdir.end(), '\\'));
+                if (depth != targetDepth) continue;
+            }
+            if (!parentOp.empty()) {
+                if (exactParentOnly) {
+                    if (!util::ContainsCI(pdir, parentOp)) continue;
+                } else {
+                    if (!util::ContainsCI(pdir, parentOp)) continue;
+                }
+            }
+            if (!exactNameOp.empty() || !startsWithOp.empty() || !endsWithOp.empty() || !textTerms.empty() || !excludeTerms.empty()) {
                 std::string lowName = util::ToLowerAscii(f.name);
-                const std::string& pdir = (f.dirIndex < dirPaths_.size()) ? dirPaths_[f.dirIndex] : "";
+                if (!exactNameOp.empty() && lowName != exactNameOp) continue;
+                if (!startsWithOp.empty() && lowName.rfind(startsWithOp, 0) != 0) continue;
+                if (!endsWithOp.empty() && (lowName.size() < endsWithOp.size() ||
+                    lowName.compare(lowName.size() - endsWithOp.size(), endsWithOp.size(), endsWithOp) != 0)) continue;
                 std::string lowDir;
                 bool ok = true;
                 for (const auto& term : textTerms) {
@@ -557,8 +609,12 @@ std::string FileIndexManager::QueryPageJson(const std::string& queryArg) const {
                     if (lowDir.find(term) == std::string::npos) { ok = false; break; }
                 }
                 if (!ok) continue;
+                for (const auto& ex : excludeTerms) {
+                    if (lowName.find(ex) != std::string::npos) { ok = false; break; }
+                }
+                if (!ok) continue;
             }
-            if (minSize >= 0 || maxSize >= 0) {
+            if (minSize >= 0 || maxSize >= 0 || emptyOnly) {
                 int64_t sz = f.size;
                 if (sz < 0 && !f.isDir) {
                     WIN32_FILE_ATTRIBUTE_DATA fad{};
@@ -566,6 +622,7 @@ std::string FileIndexManager::QueryPageJson(const std::string& queryArg) const {
                         sz = (static_cast<int64_t>(fad.nFileSizeHigh) << 32) | fad.nFileSizeLow;
                     }
                 }
+                if (emptyOnly && sz != 0) continue;
                 if (minSize >= 0 && sz < minSize) continue;
                 if (maxSize >= 0 && (sz < 0 || sz > maxSize)) continue;
             }
@@ -613,12 +670,6 @@ std::string FileIndexManager::QueryPageJson(const std::string& queryArg) const {
                 const auto& f = pageItems[i];
                 const std::string& fullPath = pagePaths[i];
                 int64_t sz = f.size;
-                if (sz < 0 && !f.isDir) {
-                    WIN32_FILE_ATTRIBUTE_DATA fad{};
-                    if (GetFileAttributesExW(util::Utf8ToWide(fullPath).c_str(), GetFileExInfoStandard, &fad)) {
-                        sz = (static_cast<int64_t>(fad.nFileSizeHigh) << 32) | fad.nFileSizeLow;
-                    }
-                }
                 std::string ico = util::ExtractExtensionIconDataUrl(f.ext, f.isDir);
 
                 j += "{\"i\":" + std::to_string(f.id) +
@@ -626,7 +677,7 @@ std::string FileIndexManager::QueryPageJson(const std::string& queryArg) const {
                      ",\"n\":" + util::JsonQuote(f.name) +
                      ",\"e\":" + util::JsonQuote(f.ext) +
                      ",\"p\":" + util::JsonQuote(fullPath) +
-                     ",\"s\":" + std::to_string(sz > 0 ? sz : 0) +
+                     ",\"s\":" + std::to_string(sz >= 0 ? sz : -1) +
                      ",\"sus\":" + std::to_string(f.sus);
                 if (!ico.empty()) j += ",\"ico\":" + util::JsonQuote(ico);
                 if (f.historyCount > 0) j += ",\"hc\":" + std::to_string(f.historyCount);

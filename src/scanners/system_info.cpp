@@ -71,12 +71,6 @@ std::string DetectGpuString() {
         }
         factory->Release();
         if (!bestName.empty()) {
-            if (bestVram > 0) {
-                double gb = static_cast<double>(bestVram) / (1024.0 * 1024.0 * 1024.0);
-                char buf[32];
-                std::snprintf(buf, sizeof(buf), " (%.1f GB)", gb);
-                bestName += buf;
-            }
             return bestName;
         }
     }
@@ -106,11 +100,6 @@ SystemInfoData CollectSystemInfo() {
     }
     info.os = prod;
     if (!disp.empty()) info.os += " " + disp;
-    if (!build.empty()) {
-        info.os += " (Build " + build;
-        if (ubr > 0) info.os += "." + std::to_string(ubr);
-        info.os += ")";
-    }
 
     // Install Date
     DWORD installTs = 0;
@@ -118,56 +107,62 @@ SystemInfoData CollectSystemInfo() {
         info.osInstallDate = util::UnixSecondsToIsoString(static_cast<int64_t>(installTs));
     }
 
-    // RAM
+    // RAM (matches original "15 GB" integer floor display)
     MEMORYSTATUSEX ms{};
     ms.dwLength = sizeof(ms);
     if (GlobalMemoryStatusEx(&ms)) {
-        double totalGb = static_cast<double>(ms.ullTotalPhys) / (1024.0 * 1024.0 * 1024.0);
-        double availGb = static_cast<double>(ms.ullAvailPhys) / (1024.0 * 1024.0 * 1024.0);
-        char buf[64];
-        std::snprintf(buf, sizeof(buf), "%.0f GB (%.1f GB free)", totalGb, availGb);
-        info.ram = buf;
+        unsigned long long totalGb = ms.ullTotalPhys / (1024ULL * 1024ULL * 1024ULL);
+        info.ram = std::to_string(totalGb) + " GB";
     }
 
     // CPU
     info.cpu = util::GetRegString(HKEY_LOCAL_MACHINE, L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", L"ProcessorNameString");
     while (!info.cpu.empty() && info.cpu.back() == ' ') info.cpu.pop_back();
-    SYSTEM_INFO si{};
-    GetNativeSystemInfo(&si);
-    if (!info.cpu.empty()) {
-        info.cpu += " (" + std::to_string(si.dwNumberOfProcessors) + "T)";
-    }
 
     // GPU
     info.gpu = DetectGpuString();
 
-    // Motherboard
+    // Motherboard (matches original crisp single-line board identifier like "MS-7C96")
     std::string mfr = util::GetRegString(HKEY_LOCAL_MACHINE, L"HARDWARE\\DESCRIPTION\\System\\BIOS", L"BaseBoardManufacturer");
     std::string board = util::GetRegString(HKEY_LOCAL_MACHINE, L"HARDWARE\\DESCRIPTION\\System\\BIOS", L"BaseBoardProduct");
-    info.motherboard = mfr.empty() ? board : (board.empty() ? mfr : (mfr + " " + board));
+    if (!board.empty()) {
+        // Extract concise model token inside parentheses if present (e.g., "A520M-A PRO (MS-7C96)" -> "MS-7C96")
+        auto lp = board.rfind('(');
+        auto rp = board.rfind(')');
+        if (lp != std::string::npos && rp != std::string::npos && rp > lp + 1) {
+            info.motherboard = board.substr(lp + 1, rp - lp - 1);
+        } else {
+            info.motherboard = board;
+        }
+    } else {
+        info.motherboard = mfr;
+    }
 
-    // Drives
+    // Drives — pipe-delimited format expected by frontend: "C:|NTFS|Label|freeGB|totalGB"
     wchar_t driveBuf[512]{};
     DWORD len = GetLogicalDriveStringsW(static_cast<DWORD>(std::size(driveBuf) - 1), driveBuf);
     for (wchar_t* p = driveBuf; p < driveBuf + len && *p; p += wcslen(p) + 1) {
         UINT dtype = GetDriveTypeW(p);
         if (dtype == DRIVE_FIXED || dtype == DRIVE_REMOVABLE) {
             wchar_t volName[128]{};
-            GetVolumeInformationW(p, volName, static_cast<DWORD>(std::size(volName)), nullptr, nullptr, nullptr, nullptr, 0);
+            wchar_t fsName[64]{};
+            GetVolumeInformationW(p, volName, static_cast<DWORD>(std::size(volName)),
+                                  nullptr, nullptr, nullptr,
+                                  fsName, static_cast<DWORD>(std::size(fsName)));
             ULARGE_INTEGER totalBytes{}, freeBytes{};
-            std::string entry;
             std::string rootUtf8 = util::WideToUtf8(p);
             if (!rootUtf8.empty() && rootUtf8.back() == '\\') rootUtf8.pop_back();
+            std::string fsUtf8 = fsName[0] ? util::WideToUtf8(fsName) : "NTFS";
             std::string label = util::WideToUtf8(volName);
             if (GetDiskFreeSpaceExW(p, nullptr, &totalBytes, &freeBytes)) {
+                double freeGb = static_cast<double>(freeBytes.QuadPart) / (1024.0 * 1024.0 * 1024.0);
                 double totGb = static_cast<double>(totalBytes.QuadPart) / (1024.0 * 1024.0 * 1024.0);
-                char buf[64];
-                std::snprintf(buf, sizeof(buf), "%.0f GB", totGb);
-                entry = (label.empty() ? std::string("Local Disk") : label) + " " + buf + " (" + rootUtf8 + ")";
+                char buf[128];
+                std::snprintf(buf, sizeof(buf), "%.1f|%.1f", freeGb, totGb);
+                info.drives.push_back(rootUtf8 + "|" + fsUtf8 + "|" + label + "|" + buf);
             } else {
-                entry = (label.empty() ? std::string("Drive") : label) + " (" + rootUtf8 + ")";
+                info.drives.push_back(rootUtf8 + "|" + fsUtf8 + "|" + label + "|0|0");
             }
-            info.drives.push_back(entry);
         }
     }
 

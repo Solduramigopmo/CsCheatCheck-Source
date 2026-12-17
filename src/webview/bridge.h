@@ -57,6 +57,7 @@ private:
 
     std::atomic<bool> shuttingDown_{false};
     std::atomic<bool> memoryScanCancel_{false};
+    std::atomic<bool> browserScanCancel_{false};
     std::atomic<bool> memoryScanRunning_{false};
     std::atomic<bool> recentActionsRunning_{false};
     std::atomic<bool> browserScanRunning_{false};
