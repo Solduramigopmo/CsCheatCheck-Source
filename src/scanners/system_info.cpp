@@ -298,7 +298,7 @@ std::string CollectEnvironmentInfoJson() {
     std::string j = "{";
     j += "\"username\":" + util::JsonQuote(util::WideToUtf8(userBuf)) + ",";
     j += "\"computerName\":" + util::JsonQuote(util::WideToUtf8(compBuf)) + ",";
-    j += "\"version\":\"2.8.3.0\",";
+    j += "\"version\":\"3.1.0.0\",";
     j += "\"offline\":true";
     j += "}";
     return j;

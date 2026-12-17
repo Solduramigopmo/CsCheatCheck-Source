@@ -1745,6 +1745,7 @@ void CollectUsnJournal(const core::DetectionDatabase& db,
         USN totalSpan = std::max<USN>(1, jdata.NextUsn - startUsn);
         int lastPct = -1;
         int iterCount = 0;
+        std::unordered_map<uint64_t, std::string> pendingRenameOld;
 
         while (iterCount++ < 800) {
             DWORD got = 0;
@@ -1781,19 +1782,40 @@ void CollectUsnJournal(const core::DetectionDatabase& db,
                     std::wstring wname(fnPtr, rec->FileNameLength / 2);
                     std::string name = util::WideToUtf8(wname);
                     std::string lower = util::ToLowerAscii(name);
+                    uint64_t frn = rec->FileReferenceNumber & 0x0000FFFFFFFFFFFFULL;
 
-                    if (IsInterestingUsnExt(lower)) {
+                    if (rec->Reason & USN_REASON_RENAME_OLD_NAME) {
+                        pendingRenameOld[frn] = name;
+                    } else if (rec->Reason & USN_REASON_RENAME_NEW_NAME) {
+                        auto itOld = pendingRenameOld.find(frn);
+                        std::string oldName = (itOld != pendingRenameOld.end()) ? itOld->second : "";
+                        if (itOld != pendingRenameOld.end()) pendingRenameOld.erase(itOld);
+                        std::string oldLower = util::ToLowerAscii(oldName);
+                        if (!oldName.empty() && oldName != name &&
+                            (IsInterestingUsnExt(lower) || IsInterestingUsnExt(oldLower))) {
+                            LastActivityEntry e;
+                            e.type = "File Renamed";
+                            e.source = "USN Journal";
+                            std::string arrowLabel = oldName + " \xE2\x86\x92 " + name;
+                            e.name = arrowLabel;
+                            e.path = drivePrefix + name;
+                            e.date = FileTime64ToIso(static_cast<uint64_t>(rec->TimeStamp.QuadPart));
+                            e.details = arrowLabel;
+                            std::string reason;
+                            e.sus = CheckSusSafe(db, name, e.path, &reason) ||
+                                    CheckSusSafe(db, oldName, drivePrefix + oldName, &reason);
+                            usnRing.push_back(std::move(e));
+                        }
+                    } else if (IsInterestingUsnExt(lower)) {
                         LastActivityEntry e;
                         if (rec->Reason & USN_REASON_FILE_DELETE) e.type = "File Deleted";
-                        else if (rec->Reason & USN_REASON_RENAME_NEW_NAME) e.type = "File Renamed";
-                        else if (rec->Reason & USN_REASON_RENAME_OLD_NAME) e.type = "Renamed From";
                         else e.type = "File Created";
 
                         e.source = "USN Journal";
                         e.name = name;
                         e.path = drivePrefix + name;
                         e.date = FileTime64ToIso(static_cast<uint64_t>(rec->TimeStamp.QuadPart));
-                        e.details = (rec->Reason & USN_REASON_RENAME_NEW_NAME) ? name : ("USN " + std::to_string(rec->Usn));
+                        e.details = "USN " + std::to_string(rec->Usn);
                         std::string reason;
                         e.sus = CheckSusSafe(db, e.name, e.path, &reason);
                         if (e.sus && !reason.empty()) e.details = reason;

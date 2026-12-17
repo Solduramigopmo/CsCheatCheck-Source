@@ -64,6 +64,10 @@ private:
     std::atomic<bool> usbScanRunning_{false};
     std::atomic<bool> devEnvScanRunning_{false};
     std::atomic<bool> keyCheckRunning_{false};
+    std::atomic<bool> steamScanRunning_{false};
+    std::atomic<bool> steamEnriched_{false};
+    std::atomic<bool> mainWindowActive_{false};
+    std::atomic<bool> cleanupApproved_{false};
 };
 
 } // namespace cscc::webview

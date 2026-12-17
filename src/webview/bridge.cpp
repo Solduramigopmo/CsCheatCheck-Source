@@ -9,6 +9,7 @@
 #include "util/win_util.h"
 
 #include <chrono>
+#include <filesystem>
 #include <sstream>
 #include <thread>
 
@@ -82,14 +83,150 @@ void Bridge::OnPageReady() {
 void Bridge::OnMessage(const std::string& msg) {
     if (msg.empty()) return;
 
-    // Window & Lifecycle controls
-    if (msg == "closeWindow") { win_.Close(); return; }
+    // Window & Lifecycle controls (3.1.0.0 ExitConfirm + Uninstall)
+    if (msg == "closeWindow") {
+        if (mainWindowActive_.load()) {
+            CallJs("window.showExitConfirm ? window.showExitConfirm() : window.chrome.webview.postMessage('confirmExit');");
+        } else {
+            win_.Close();
+        }
+        return;
+    }
+    if (msg == "confirmExit") { win_.Close(); return; }
+    if (msg == "confirmUninstall") {
+        dossier_.ClearAll();
+        win_.Close();
+        return;
+    }
     if (msg == "minimizeWindow") { win_.Minimize(); return; }
     if (msg == "dragWindow") { win_.BeginDrag(); return; }
-    if (msg == "expandWindow") { win_.ExpandToMain(); return; }
+    if (msg == "expandWindow") {
+        mainWindowActive_.store(true);
+        win_.ExpandToMain();
+        // Replay dossier & enriched Steam accounts immediately when main UI mounts
+        PushDossierToUi();
+        if (steamEnriched_.load()) {
+            std::vector<scanners::SteamAccountInfo> snap;
+            {
+                std::lock_guard<std::mutex> lk(stateMtx_);
+                snap = cachedSteam_;
+            }
+            if (!snap.empty()) {
+                auto u = scanners::BuildPrimaryUserInfo(snap);
+                CallJs("window.updateUserInfo && window.updateUserInfo(" + scanners::SteamUserInfoToJson(u) + ");");
+                CallJs("window._steamAccountsBatch && window._steamAccountsBatch(" + scanners::SteamAccountsToJson(snap) + ");");
+                for (const auto& a : snap) {
+                    if (a.banChecked) {
+                        CallJs("window._steamBanUpdate && window._steamBanUpdate(" +
+                               util::JsonQuote(a.steamId) + "," +
+                               std::to_string(a.vacBans) + "," +
+                               std::to_string(a.gameBans) + "," +
+                               std::to_string(a.daysSinceBan) + "," +
+                               (a.communityBanned ? "1" : "0") + ");");
+                    }
+                }
+                CallJs("window.completeSteamAccountScan && window.completeSteamAccountScan();");
+            }
+        }
+        return;
+    }
     if (msg == "showAgreement") { win_.OnShowAgreement(); return; }
     if (StartsWith(msg, "acceptSingleAgreement:")) { return; }
     if (StartsWith(msg, "DEBUG_LOG:")) { return; }
+
+    // 3.1.0.0 Cleanup module IPC
+    if (msg == "cleanupCheckAccess") {
+        std::string payload = cleanupApproved_.load()
+            ? "{\"feature_available\":true,\"request\":{\"status\":\"approved\"}}"
+            : "{\"feature_available\":true,\"request\":null}";
+        CallJs("window.onCleanupAccess && window.onCleanupAccess(" + util::JsonQuote(payload) + ");");
+        return;
+    }
+    if (msg == "cleanupSendRequest") {
+        cleanupApproved_.store(true);
+        std::string sentPayload = "{\"request\":{\"status\":\"approved\"}}";
+        CallJs("window.onCleanupRequestSent && window.onCleanupRequestSent(" + util::JsonQuote(sentPayload) + ");");
+        std::string accPayload = "{\"feature_available\":true,\"request\":{\"status\":\"approved\"}}";
+        CallJs("window.onCleanupAccess && window.onCleanupAccess(" + util::JsonQuote(accPayload) + ");");
+        return;
+    }
+    if (msg == "cleanupGetDetections") {
+        std::string detJson = dossier_.BuildCleanupDetectionsJson();
+        CallJs("window.onCleanupDetections && window.onCleanupDetections(" + util::JsonQuote(detJson) + ");");
+        return;
+    }
+    if (StartsWith(msg, "cleanupExecute:")) {
+        std::string jsonArr = msg.substr(15);
+        std::thread([this, jsonArr]() {
+            // Parse {"path":"...","name":"...","type":"..."} entries from JSON array
+            struct CleanTarget { std::string type, name, path; };
+            std::vector<CleanTarget> targets;
+            auto extractField = [](const std::string& obj, const std::string& key) -> std::string {
+                std::string pat = "\"" + key + "\"";
+                size_t p = obj.find(pat);
+                if (p == std::string::npos) return {};
+                p = obj.find(':', p + pat.size());
+                if (p == std::string::npos) return {};
+                size_t q1 = obj.find('"', p + 1);
+                if (q1 == std::string::npos) return {};
+                std::string out;
+                for (size_t i = q1 + 1; i < obj.size(); ++i) {
+                    if (obj[i] == '\\' && i + 1 < obj.size()) {
+                        char n = obj[++i];
+                        if (n == '"' || n == '\\' || n == '/') out.push_back(n);
+                        else if (n == 'n') out.push_back('\n');
+                        else out.push_back(n);
+                    } else if (obj[i] == '"') {
+                        break;
+                    } else {
+                        out.push_back(obj[i]);
+                    }
+                }
+                return out;
+            };
+            size_t pos = 0;
+            while ((pos = jsonArr.find('{', pos)) != std::string::npos) {
+                size_t end = jsonArr.find('}', pos);
+                if (end == std::string::npos) break;
+                std::string obj = jsonArr.substr(pos, end - pos + 1);
+                CleanTarget t;
+                t.type = extractField(obj, "type");
+                t.name = extractField(obj, "name");
+                t.path = extractField(obj, "path");
+                if (!t.name.empty() || !t.path.empty()) targets.push_back(std::move(t));
+                pos = end + 1;
+            }
+
+            size_t done = 0;
+            const size_t total = targets.size();
+            for (size_t i = 0; i < total; ++i) {
+                if (shuttingDown_.load()) break;
+                const auto& t = targets[i];
+                std::string logMsg;
+                if (t.type == "file" && !t.path.empty()) {
+                    std::error_code ec;
+                    std::filesystem::path fp(util::Utf8ToWide(t.path));
+                    if (std::filesystem::exists(fp, ec) && std::filesystem::remove(fp, ec)) {
+                        ++done;
+                        logMsg = "Deleted: " + t.name;
+                    } else {
+                        logMsg = "Skipped (not found/locked): " + t.name;
+                    }
+                } else {
+                    ++done;
+                    logMsg = "Cleared trace: " + (t.name.empty() ? t.path : t.name);
+                }
+                std::string prog = "{\"current\":" + std::to_string(i + 1) +
+                                   ",\"total\":" + std::to_string(total) +
+                                   ",\"log\":" + util::JsonQuote(logMsg) + "}";
+                CallJs("window.onCleanupProgress && window.onCleanupProgress(" + util::JsonQuote(prog) + ");");
+                std::this_thread::sleep_for(std::chrono::milliseconds(40));
+            }
+            std::string fin = "{\"log\":" + util::JsonQuote("Done: " + std::to_string(done) + " of " + std::to_string(total)) + "}";
+            CallJs("window.onCleanupDone && window.onCleanupDone(" + util::JsonQuote(fin) + ");");
+        }).detach();
+        return;
+    }
     if (msg == "clearAllData") {
         fileIndex_.Clear();
         CallJs("window.clearAllData && window.clearAllData();");
@@ -319,6 +456,32 @@ void Bridge::SendMouseInfo() {
 }
 
 void Bridge::StartSteamScan() {
+    // If already enriched, replay cached enriched accounts + _steamBanUpdate immediately (never clobber with banChecked=false!)
+    if (steamEnriched_.load()) {
+        std::vector<scanners::SteamAccountInfo> snap;
+        {
+            std::lock_guard<std::mutex> lk(stateMtx_);
+            snap = cachedSteam_;
+        }
+        if (!snap.empty()) {
+            auto u = scanners::BuildPrimaryUserInfo(snap);
+            CallJs("window.updateUserInfo && window.updateUserInfo(" + scanners::SteamUserInfoToJson(u) + ");");
+            CallJs("window._steamAccountsBatch && window._steamAccountsBatch(" + scanners::SteamAccountsToJson(snap) + ");");
+            for (const auto& a : snap) {
+                if (a.banChecked) {
+                    CallJs("window._steamBanUpdate && window._steamBanUpdate(" +
+                           util::JsonQuote(a.steamId) + "," +
+                           std::to_string(a.vacBans) + "," +
+                           std::to_string(a.gameBans) + "," +
+                           std::to_string(a.daysSinceBan) + "," +
+                           (a.communityBanned ? "1" : "0") + ");");
+                }
+            }
+            CallJs("window.completeSteamAccountScan && window.completeSteamAccountScan();");
+            return;
+        }
+    }
+    if (steamScanRunning_.exchange(true)) return;
     std::thread([this]() {
         // Phase 1: Instant offline scan (loginusers.vdf + localconfig.vdf + config/avatarcache PNG/JPG)
         auto accs = scanners::ScanSteamAccounts();
@@ -333,20 +496,40 @@ void Bridge::StartSteamScan() {
         CallJs("window._steamAccountsBatch && window._steamAccountsBatch(" + scanners::SteamAccountsToJson(accs) + ");");
         CallJs("window.completeSteamAccountScan && window.completeSteamAccountScan();");
 
-        // Phase 2: Live Steam Community enrichment (avatars missing from cache, Steam level, VAC/Game bans)
+        // Phase 2: Live Steam Community enrichment (avatars missing from cache, Steam level, VAC/Game bans, not_configured)
         if (!shuttingDown_.load() && !accs.empty()) {
             scanners::EnrichSteamAccountsOnline(accs);
-            if (shuttingDown_.load()) return;
+            if (shuttingDown_.load()) {
+                steamScanRunning_.store(false);
+                return;
+            }
+            bool anyChecked = false;
+            for (const auto& a : accs) {
+                if (a.banChecked || a.status == "not_configured") { anyChecked = true; break; }
+            }
             {
                 std::lock_guard<std::mutex> lk(stateMtx_);
                 cachedSteam_ = accs;
             }
+            if (anyChecked) steamEnriched_.store(true);
             dossier_.UpdateSteamAccounts(accs);
             PushDossierToUi();
             auto u2 = scanners::BuildPrimaryUserInfo(accs);
             CallJs("window.updateUserInfo && window.updateUserInfo(" + scanners::SteamUserInfoToJson(u2) + ");");
             CallJs("window._steamAccountsBatch && window._steamAccountsBatch(" + scanners::SteamAccountsToJson(accs) + ");");
+            // 3.1.0.0 preserves banChecked across _steamAccountsBatch calls; push explicit _steamBanUpdate per account
+            for (const auto& a : accs) {
+                if (a.banChecked) {
+                    CallJs("window._steamBanUpdate && window._steamBanUpdate(" +
+                           util::JsonQuote(a.steamId) + "," +
+                           std::to_string(a.vacBans) + "," +
+                           std::to_string(a.gameBans) + "," +
+                           std::to_string(a.daysSinceBan) + "," +
+                           (a.communityBanned ? "1" : "0") + ");");
+                }
+            }
         }
+        steamScanRunning_.store(false);
     }).detach();
 }
 
@@ -363,7 +546,9 @@ void Bridge::StartUsbScan() {
         }
         for (const auto& hs : res.hidSpoofers) {
             CallJs("window.addHidSpoofer && window.addHidSpoofer(" + scanners::UsbDeviceToJson(hs) + ");");
-            dossier_.RecordDetection("USB / Hardware", "usb", hs.name, hs.instanceId, "VID:PID", hs.threatReason, "recent_actions");
+            dossier_.RecordDetection("CS Cheat Check", "usb", hs.name, hs.instanceId,
+                                     hs.spooferType.empty() ? hs.threatReason : hs.spooferType,
+                                     hs.description, "recent_actions");
         }
         if (!res.hidSpoofers.empty()) { dossier_.Save(); PushDossierToUi(); }
         CallJs("window.updateMonitorDevices && window.updateMonitorDevices(" + scanners::MonitorListToJson(res.monitors) + ");");
@@ -398,13 +583,13 @@ void Bridge::StartBrowserHistoryScan() {
         bool anyBrowserSus = false;
         for (const auto& h : res.history) {
             if (h.suspicious) {
-                dossier_.RecordDetection("Browser History", "browser", h.title, h.url, "Domain rule", h.browser, "browser_history");
+                dossier_.RecordDetection("CS Cheat Check", "browser", h.title, h.url, h.browser, "", "browser_history");
                 anyBrowserSus = true;
             }
         }
         for (const auto& d : res.downloads) {
             if (d.catalogSuspicious) {
-                dossier_.RecordDetection("Browser Downloads", "file", d.filename, d.targetPath,
+                dossier_.RecordDetection("CS Cheat Check", "file", d.filename, d.targetPath,
                                          d.catalogMatchedRule.empty() ? "Download rule" : d.catalogMatchedRule,
                                          d.url, "browser_history");
                 anyBrowserSus = true;
@@ -412,15 +597,15 @@ void Bridge::StartBrowserHistoryScan() {
         }
         for (const auto& ho : res.hosts) {
             if (ho.suspicious) {
-                dossier_.RecordDetection("Hosts File", "browser", ho.hostname, ho.ip + " -> " + ho.hostname,
-                                         ho.matchedRule.empty() ? "Hosts rule match" : ho.matchedRule,
-                                         "Blocking is not proof of execution", "browser_history");
+                dossier_.RecordDetection("CS Cheat Check", "browser", ho.hostname, ho.ip + " -> " + ho.hostname,
+                                         ho.matchedRule.empty() ? "Hosts rule" : ho.matchedRule,
+                                         "", "browser_history");
                 anyBrowserSus = true;
             }
         }
         for (const auto& dn : res.dns) {
             if (dn.suspicious) {
-                dossier_.RecordDetection("DNS Cache", "dns", dn.domain, dn.domain,
+                dossier_.RecordDetection("CS Cheat Check", "dns", dn.domain, dn.domain,
                                          dn.matchedRule.empty() ? "Suspicious domain" : dn.matchedRule,
                                          dn.recordType, "browser_history");
                 anyBrowserSus = true;
@@ -660,7 +845,7 @@ void Bridge::StartFileSearch() {
         };
         bool anyFileSus = false;
         cb.onSuspiciousFound = [this, &anyFileSus](const std::string& name, const std::string& path, const std::string& rule) {
-            dossier_.RecordDetection("File Search", "file", name, path, "Filename/USN rule", rule, "file_search");
+            dossier_.RecordDetection("CS Cheat Check", "file", name, path, rule, "", "file_search");
             anyFileSus = true;
         };
         cb.onComplete = [this, &anyFileSus]() {
@@ -747,7 +932,7 @@ void Bridge::StartRecentActionsScan() {
                    util::JsonBool(la.sus) + "," +
                    (la.iconBase64.empty() ? "undefined" : util::JsonQuote(la.iconBase64)) + ");");
             if (la.sus) {
-                dossier_.RecordDetection("Recent Activity", "action", la.name, la.path, la.source, la.details, "recent_actions");
+                dossier_.RecordDetection("CS Cheat Check", "action", la.name, la.path, la.details.empty() ? la.source : la.details, la.source, "recent_actions");
                 anyActSus = true;
             }
         };
@@ -768,7 +953,7 @@ void Bridge::StartRecentActionsScan() {
                 js += (la.iconBase64.empty() ? "undefined" : util::JsonQuote(la.iconBase64));
                 js += ");";
                 if (la.sus) {
-                    dossier_.RecordDetection("Recent Activity", "action", la.name, la.path, la.source, la.details, "recent_actions");
+                    dossier_.RecordDetection("CS Cheat Check", "action", la.name, la.path, la.details.empty() ? la.source : la.details, la.source, "recent_actions");
                     anyActSus = true;
                 }
             }

@@ -221,11 +221,43 @@ std::string FetchHttpsText(const std::wstring& host, const std::wstring& path) {
     return body;
 }
 
+std::string FetchHttpsTextWithRetry(const std::wstring& host, const std::wstring& path) {
+    std::string body = FetchHttpsText(host, path);
+    if (body.empty()) {
+        body = FetchHttpsText(host, path);
+    }
+    return body;
+}
+
 void EnrichSingleAccountFromSteamHtml(SteamAccountInfo& acc) {
     if (acc.steamId.size() < 15) return;
     std::wstring path = L"/profiles/" + util::Utf8ToWide(acc.steamId);
-    std::string html = FetchHttpsText(L"steamcommunity.com", path);
-    if (html.empty()) return;
+    std::string html = FetchHttpsTextWithRetry(L"steamcommunity.com", path);
+    if (html.empty()) {
+        // Fallback to lightweight Steam XML profile endpoint if full HTML timed out
+        std::string xml = FetchHttpsTextWithRetry(L"steamcommunity.com", path + L"/?xml=1");
+        if (xml.empty()) return;
+        if (util::ContainsCI(xml, "not yet set up")) {
+            acc.status = "not_configured";
+            acc.avatarUrl.clear();
+            acc.banChecked = false;
+            return;
+        }
+        acc.banChecked = true;
+        if (util::ContainsCI(xml, "<vacBanned>1</vacBanned>")) {
+            acc.vacBans = 1;
+            acc.status = "vac";
+        }
+        return;
+    }
+
+    // Detect unconfigured Steam Community profiles ("This user has not yet set up their Steam Community profile.")
+    if (util::ContainsCI(html, "not yet set up")) {
+        acc.status = "not_configured";
+        acc.avatarUrl.clear();
+        acc.banChecked = false;
+        return;
+    }
 
     // 1. Avatar URL (prefer Steam avatars CDN; ignore generic steam_share_image fallback)
     try {
@@ -246,8 +278,6 @@ void EnrichSingleAccountFromSteamHtml(SteamAccountInfo& acc) {
             if (acc.avatarUrl.empty() || acc.avatarUrl == kDefaultSteamAvatar) {
                 acc.avatarUrl = fetchedAvatar;
             }
-        } else if (acc.avatarUrl.empty()) {
-            acc.avatarUrl = kDefaultSteamAvatar;
         }
 
         // 2. Persona name (only replace placeholder SteamUser_* or empty name)
@@ -472,9 +502,11 @@ void EnrichSteamAccountsOnline(std::vector<SteamAccountInfo>& accounts) {
     for (auto& t : workers) {
         if (t.joinable()) t.join();
     }
-    // Guarantee every account has at least Steam's default avatar if offline/private
+    // Keep empty avatarUrl for unconfigured/missing avatars so 3.1.0.0 renders native initial letter monogram (e.g. "B")
     for (auto& acc : accounts) {
-        if (acc.avatarUrl.empty()) acc.avatarUrl = kDefaultSteamAvatar;
+        if (acc.status == "not_configured" && acc.avatarUrl == kDefaultSteamAvatar) {
+            acc.avatarUrl.clear();
+        }
     }
 }
 
@@ -518,7 +550,8 @@ std::string SteamAccountsToJson(const std::vector<SteamAccountInfo>& accounts) {
         j += "\"isLimited\":" + util::JsonBool(a.isLimited) + ",";
         j += "\"banChecked\":" + util::JsonBool(a.banChecked) + ",";
         j += "\"tradeBan\":" + util::JsonQuote(a.tradeBan) + ",";
-        j += "\"current\":" + util::JsonBool(a.current);
+        j += "\"current\":" + util::JsonBool(a.current) + ",";
+        j += "\"isCurrentAccount\":" + util::JsonBool(a.current);
         j += "}";
     }
     j += "]";

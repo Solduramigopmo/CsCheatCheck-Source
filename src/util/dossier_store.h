@@ -42,7 +42,9 @@ public:
                          const std::string& matched, const std::string& details,
                          const std::string& scanType);
     void Save() const;
+    void ClearAll();
     std::string BuildDetectionHistoryJson() const;
+    std::string BuildCleanupDetectionsJson() const;
 
 private:
     std::wstring GetStorePath() const;

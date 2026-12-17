@@ -283,7 +283,7 @@ const UsbThreatRule* DetectionDatabase::MatchUsbDevice(std::string_view vid, std
 }
 
 std::string DetectionDatabase::BuildSummaryJson() const {
-    return "{\"mode\":\"offline_standalone\",\"version\":\"2.8.3.0-local\","
+    return "{\"mode\":\"offline_standalone\",\"version\":\"3.1.0.0-local\","
            "\"domains\":" + std::to_string(suspiciousDomains_.size()) + ","
            "\"signatures\":" + std::to_string(CatalogNameCount() + processPatterns_.size()) + ","
            "\"usbRules\":" + std::to_string(usbRules_.size()) + "}";

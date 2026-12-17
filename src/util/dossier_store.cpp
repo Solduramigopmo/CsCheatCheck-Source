@@ -268,4 +268,31 @@ std::string DossierStore::BuildDetectionHistoryJson() const {
     return j;
 }
 
+void DossierStore::ClearAll() {
+    std::lock_guard<std::mutex> lk(mtx_);
+    detections_.clear();
+    sessions_.clear();
+    std::error_code ec;
+    std::filesystem::remove(GetStorePath(), ec);
+}
+
+std::string DossierStore::BuildCleanupDetectionsJson() const {
+    std::lock_guard<std::mutex> lk(mtx_);
+    std::string j = "[";
+    for (size_t i = 0; i < detections_.size(); ++i) {
+        if (i) j += ",";
+        const auto& d = detections_[i];
+        std::string ctype = d.type;
+        if (ctype == "action") ctype = "registry";
+        j += "{\"id\":\"det_" + std::to_string(i + 1) + "\""
+             ",\"type\":" + util::JsonQuote(ctype) +
+             ",\"name\":" + util::JsonQuote(d.name) +
+             ",\"path\":" + util::JsonQuote(d.path) +
+             ",\"detail\":" + util::JsonQuote(d.details.empty() ? d.matched : d.details) +
+             ",\"category\":" + util::JsonQuote(d.project) + "}";
+    }
+    j += "]";
+    return j;
+}
+
 } // namespace cscc::core

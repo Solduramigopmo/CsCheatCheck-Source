@@ -266,7 +266,7 @@ void CollectEventLogs(const core::DetectionDatabase& db, std::vector<LastActivit
     QueryEventChannel(wevt, L"Security", L"*[System[(EventID=1102)]]", 20,
         [&](const std::string&, const std::string& ts, const std::string&) {
             PushEntry(out, "Tamper Alert", "LogCleared", "Security log CLEARED (Event 1102)",
-                      "Security EventLog", ts, "Audit log was cleared (Event 1102)", true);
+                      "Security EventLog", ts, "Audit log was cleared (Event 1102)", false);
         });
 
     // 2. System Events: 104 (Log Cleared), 7045 (Service/Driver Installed)
@@ -275,7 +275,7 @@ void CollectEventLogs(const core::DetectionDatabase& db, std::vector<LastActivit
             if (eid == "104") {
                 std::string ch = ExtractEventDataField(xml, "Channel");
                 PushEntry(out, "Tamper Alert", "LogCleared", "System log CLEARED (Event 104)",
-                          ch.empty() ? "System EventLog" : ch, ts, "Event log cleared: " + ch, true);
+                          ch.empty() ? "System EventLog" : ch, ts, "Event log cleared: " + ch, false);
             } else if (eid == "7045") {
                 std::string svc = ExtractEventDataField(xml, "ServiceName");
                 std::string img = ExtractEventDataField(xml, "ImagePath");
@@ -329,7 +329,7 @@ void CollectEventLogs(const core::DetectionDatabase& db, std::vector<LastActivit
         [&](const std::string& xml, const std::string& ts, const std::string&) {
             std::string vol = ExtractEventDataField(xml, "VolumeName");
             PushEntry(out, "USN Journal Delete", "NtfsEvt501", "NTFS USN Journal Deleted (Event 501)",
-                      vol, ts, "USN journal was deleted on volume " + vol, true);
+                      vol, ts, "USN journal was deleted on volume " + vol, false);
         });
 
     // 6. WLAN-AutoConfig Operational (8001 connected, 8002 failed, 8003 disconnected)
@@ -541,8 +541,10 @@ void CollectPersistenceAndSecurity(const core::DetectionDatabase& db, std::vecto
             std::wstring full = std::wstring(L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\") + sub;
             std::string dbg = RegReadStringW(HKEY_LOCAL_MACHINE, full.c_str(), L"Debugger");
             if (!dbg.empty()) {
+                std::string rule;
+                bool sus = CheckSus(db, BaseNameOf(dbg), dbg, &rule);
                 PushEntry(out, "IFEO Debugger", "IFEODebugger", util::WideToUtf8(sub), dbg, "",
-                          "Debugger attached via IFEO — highly suspicious", true);
+                          rule.empty() ? "IFEO Debugger entry" : rule, sus);
             }
         }
         RegCloseKey(hIfeo);
@@ -620,7 +622,7 @@ void CollectPersistenceAndSecurity(const core::DetectionDatabase& db, std::vecto
                 std::string ld = util::ToLowerAscii(drv);
                 bool nonStd = !ld.empty() && kStdFilters.count(ld) == 0;
                 PushEntry(out, "Filter Driver", "ClassFilters", drv, std::string(c.label) + "\\" + util::WideToUtf8(fn),
-                          "", nonStd ? "Non-standard input class filter driver" : "Standard class filter", nonStd);
+                          "", nonStd ? "Non-standard input class filter driver" : "Standard class filter", false);
             }
         }
     }
@@ -880,8 +882,10 @@ void CollectPcaAndRegistryTelemetry(const core::DetectionDatabase& db, std::vect
             DWORD vnLen = 512, vt = 0;
             if (RegEnumValueW(h, i, vn, &vnLen, nullptr, &vt, nullptr, nullptr) != ERROR_SUCCESS) break;
             std::string ex = util::WideToUtf8(std::wstring_view(vn, vnLen));
+            std::string rule;
+            bool sus = CheckSus(db, BaseNameOf(ex), ex, &rule);
             PushEntry(out, "Defender Exclusion", "Windows Defender", ex, util::WideToUtf8(sub), "",
-                      "Excluded from Windows Defender", true);
+                      rule.empty() ? "Excluded from Windows Defender" : rule, sus);
         }
         RegCloseKey(h);
     }
@@ -1079,10 +1083,8 @@ void CollectPipesAdsRecycleWerAndScripts(const core::DetectionDatabase& db, std:
         size_t start = lines.size() > 80 ? lines.size() - 80 : 0;
         std::string ts = PathWriteIso(psHist);
         for (size_t i = start; i < lines.size(); ++i) {
-            std::string low = util::ToLowerAscii(lines[i]);
-            bool sus = (low.find("iex") != std::string::npos || low.find("downloadstring") != std::string::npos ||
-                        low.find("wevtutil") != std::string::npos || low.find("fsutil") != std::string::npos ||
-                        low.find("add-mppreference") != std::string::npos || low.find("cheat") != std::string::npos);
+            std::string rule;
+            bool sus = CheckSus(db, lines[i], lines[i], &rule);
             PushEntry(out, "PS History", "PS History", lines[i].substr(0, 80),
                       util::WideToUtf8(psHist.wstring()), ts, lines[i], sus);
         }

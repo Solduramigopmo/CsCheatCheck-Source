@@ -264,8 +264,36 @@ void WebViewWindow::OnControllerCreated(HRESULT hr, ICoreWebView2Controller* ctr
         settings->put_AreDefaultScriptDialogsEnabled(TRUE);
         settings->put_IsStatusBarEnabled(FALSE);
         settings->put_AreDevToolsEnabled(TRUE);
+        // Enable native CSS -webkit-app-region: drag support (3.1.0.0 titlebar & EULA drag)
+        ICoreWebView2Settings9* settings9 = nullptr;
+        if (SUCCEEDED(settings->QueryInterface(IID_ICoreWebView2Settings9, reinterpret_cast<void**>(&settings9))) && settings9) {
+            settings9->put_IsNonClientRegionSupportEnabled(TRUE);
+            settings9->Release();
+        }
         settings->Release();
     }
+
+    // Fallback Mouse1 drag hook for titlebar / EULA header / .draggable regions
+    webview_->AddScriptToExecuteOnDocumentCreated(
+        L"(function(){"
+        L"  if(window.__csccDragHooked) return; window.__csccDragHooked=true;"
+        L"  document.addEventListener('mousedown',function(e){"
+        L"    if(e.button!==0) return;"
+        L"    var t=e.target;"
+        L"    if(!t||!t.closest) return;"
+        L"    if(t.closest('button,a,input,select,textarea,[role=\"button\"],[role=\"menuitem\"],.no-drag')) return;"
+        L"    var inDrag=!!t.closest('.sh-titlebar,.draggable,[data-tauri-drag-region]');"
+        L"    if(!inDrag && e.clientY<=48){ inDrag=true; }"
+        L"    if(!inDrag){"
+        L"      try{ var st=getComputedStyle(t); if(st.webkitAppRegion==='drag'||st.appRegion==='drag') inDrag=true; }catch(_){}"
+        L"    }"
+        L"    if(inDrag && window.chrome && window.chrome.webview){"
+        L"      e.preventDefault();"
+        L"      window.chrome.webview.postMessage('dragWindow');"
+        L"    }"
+        L"  },true);"
+        L"})();",
+        nullptr);
 
     // Intercept https://cscc.local/* and serve all 156 embedded assets from memory!
     webview_->AddWebResourceRequestedFilter(L"https://cscc.local/*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
